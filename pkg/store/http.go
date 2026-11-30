@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -311,7 +312,28 @@ type BrevDeployErrorList struct {
 
 type BrevDeployError struct {
 	Kind    string `json:"type"`
+	Code    string `json:"code"`
 	Message string `json:"message"`
+}
+
+func IsHTTPErrorCode(err error, status int, code string) bool {
+	if code == "" {
+		return false
+	}
+	var responseErr *HTTPResponseError
+	if !stderrors.As(err, &responseErr) || responseErr.Response == nil || responseErr.Response.StatusCode() != status {
+		return false
+	}
+	var envelope BrevDeployErrorList
+	if json.Unmarshal(responseErr.Response.Body(), &envelope) != nil {
+		return false
+	}
+	for _, item := range envelope.Errors {
+		if item.Code == code {
+			return true
+		}
+	}
+	return false
 }
 
 type HTTPResponseError struct {

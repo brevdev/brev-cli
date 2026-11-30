@@ -113,6 +113,31 @@ func (r *AllInstanceTypesResponse) HasInstanceType(instanceType string) bool {
 	return false
 }
 
+func (r *AllInstanceTypesResponse) HourlyCost(instanceType string, diskGB float64) (float64, bool) {
+	for _, it := range r.AllInstanceTypes {
+		if it.Type != instanceType {
+			continue
+		}
+		cost, err := strconv.ParseFloat(it.BasePrice.Amount, 64)
+		if err != nil {
+			return 0, false
+		}
+		if len(it.SupportedStorage) == 0 {
+			return cost, true
+		}
+		storage := it.SupportedStorage[0]
+		perGBHr, err := strconv.ParseFloat(storage.PricePerGBHr.Amount, 64)
+		if err != nil {
+			return cost, true // storage is bundled into the base price
+		}
+		if diskGB <= 0 {
+			diskGB = parseSizeToGB(storage.Size)
+		}
+		return cost + diskGB*perGBHr, true
+	}
+	return 0, false
+}
+
 // GPUSearchStore defines the interface for fetching instance types
 type GPUSearchStore interface {
 	GetInstanceTypes(includeCPU bool) (*InstanceTypesResponse, error)
