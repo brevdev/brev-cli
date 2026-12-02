@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -62,6 +63,10 @@ tries to create ALL instances using the first type before falling back to the ne
   2. If first type succeeds for all instances, done
   3. If first type fails for some instances, try second type for remaining instances
   4. Continue until all instances are created or all types are exhausted
+
+If the organization is out of credits, the command stops. If a type is rejected
+for the organization's hourly spending limit, or because its credits can't cover
+30 minutes of that type, only the cheaper types left in the list are tried.
 
 Example with --count 2 and types [A, B]:
   - Try A for instance-1 → success
@@ -982,6 +987,8 @@ type typeCreateResult struct {
 	successes  []*entity.Workspace
 	hadFailure bool
 	fatalError error
+	// tooExpensive is a billing rejection that depends on the type's price, so cheaper types can still pass.
+	tooExpensive error
 }
 
 // validateInstanceTypeAvailability errors when the type is invalid or has no capacity. Returns nil when the listing is missing.
@@ -1047,9 +1054,9 @@ func (c *createContext) createInstancesWithType(spec InstanceSpec, startIdx, cou
 // runWorker processes instance creation requests from the channel
 func (c *createContext) runWorker(workerID int, spec InstanceSpec, indices <-chan int, result *typeCreateResult, mu *sync.Mutex) {
 	for idx := range indices {
-		// Check if we've already created enough
+		// Check if we've already created enough, or the rest of this type would be rejected too
 		mu.Lock()
-		if len(result.successes) >= c.opts.Count {
+		if len(result.successes) >= c.opts.Count || result.fatalError != nil || result.tooExpensive != nil {
 			mu.Unlock()
 			return
 		}
@@ -1089,10 +1096,24 @@ func (c *createContext) handleCreateError(workerID int, instanceType, instanceNa
 	c.logf("[Worker %d] %s Failed: %s\n", workerID+1, c.colorize(instanceType, c.t.Yellow), errStr)
 
 	result.hadFailure = true
-	if strings.Contains(errStr, "duplicate workspace") {
+	switch {
+	case strings.Contains(errStr, "duplicate workspace"):
 		result.fatalError = fmt.Errorf("workspace '%s' already exists. Use a different name or delete the existing workspace", instanceName)
+	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeCreditExhausted):
+		result.fatalError = fmt.Errorf("organization '%s' is out of credits. Add credits and try again", c.org.Name)
+	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeInsufficientCredits):
+		result.tooExpensive = fmt.Errorf("organization '%s' doesn't have enough credits to run %s for 30 minutes. Add credits or choose a cheaper instance type", c.org.Name, instanceType)
+	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeResourceLimitExceeded):
+		result.tooExpensive = fmt.Errorf("%s would put organization '%s' over its hourly spending limit. Stop running instances, choose a cheaper instance type, or contact support to raise the limit", instanceType, c.org.Name)
 	}
 }
+
+// Codes the Brev API puts on billing rejections.
+const (
+	codeCreditExhausted       = "CREDIT_EXHAUSTED"
+	codeInsufficientCredits   = "INSUFFICIENT_CREDITS"
+	codeResourceLimitExceeded = "RESOURCE_LIMIT_EXCEEDED"
+)
 
 // handleCreateSuccess processes a successful instance creation (must be called with lock held)
 func (c *createContext) handleCreateSuccess(workerID int, instanceType, instanceName string, workspace *entity.Workspace, result *typeCreateResult) {
@@ -1210,33 +1231,7 @@ func RunGPUCreate(parentCtx context.Context, t *terminal.Terminal, gpuCreateStor
 	ctx.logf("Attempting to create %d instance(s) with %d parallel attempts\n", opts.Count, opts.Parallel)
 	ctx.logf("Instance types to try: %s\n\n", formatInstanceSpecs(opts.InstanceTypes))
 
-	var successfulWorkspaces []*entity.Workspace
-
-	// Try each instance type in order
-	for _, spec := range opts.InstanceTypes {
-		if len(successfulWorkspaces) >= opts.Count {
-			break
-		}
-
-		remaining := opts.Count - len(successfulWorkspaces)
-		ctx.logf("Trying %s for %d instance(s)...\n", spec.Type, remaining)
-
-		result := ctx.createInstancesWithType(spec, len(successfulWorkspaces), remaining)
-		successfulWorkspaces = append(successfulWorkspaces, result.successes...)
-
-		if result.fatalError != nil {
-			ctx.logf("\nError: %s\n", result.fatalError.Error())
-			break
-		}
-
-		if !result.hadFailure && len(successfulWorkspaces) >= opts.Count {
-			break
-		}
-
-		if len(successfulWorkspaces) < opts.Count && result.hadFailure {
-			ctx.logf("\nType %s had failures, trying next type...\n\n", spec.Type)
-		}
-	}
+	successfulWorkspaces, stopErr := ctx.createWithFallback()
 
 	// Check if we created enough instances
 	if len(successfulWorkspaces) < opts.Count {
@@ -1246,6 +1241,9 @@ func RunGPUCreate(parentCtx context.Context, t *terminal.Terminal, gpuCreateStor
 			for _, ws := range successfulWorkspaces {
 				ctx.logf("  - %s (ID: %s)\n", ws.Name, ws.ID)
 			}
+		}
+		if stopErr != nil {
+			return breverrors.NewValidationError(stopErr.Error())
 		}
 		return breverrors.NewValidationError(fmt.Sprintf("could only create %d/%d instances", len(successfulWorkspaces), opts.Count))
 	}
@@ -1257,6 +1255,67 @@ func RunGPUCreate(parentCtx context.Context, t *terminal.Terminal, gpuCreateStor
 	ctx.printSummary(successfulWorkspaces)
 
 	return nil
+}
+
+func (c *createContext) createWithFallback() ([]*entity.Workspace, error) {
+	var created []*entity.Workspace
+	var tooExpensive error
+	maxCost := math.Inf(1)
+
+	for i, spec := range c.opts.InstanceTypes {
+		if len(created) >= c.opts.Count {
+			break
+		}
+		cost, priced := c.hourlyCost(spec)
+		if tooExpensive != nil && (!priced || cost >= maxCost) {
+			continue
+		}
+
+		remaining := c.opts.Count - len(created)
+		c.logf("Trying %s for %d instance(s)...\n", spec.Type, remaining)
+
+		result := c.createInstancesWithType(spec, len(created), remaining)
+		created = append(created, result.successes...)
+
+		switch {
+		case result.fatalError != nil:
+			return created, result.fatalError
+		case result.tooExpensive != nil && !priced:
+			// Without this type's price there is no telling which types are cheaper.
+			return created, result.tooExpensive
+		case result.tooExpensive != nil:
+			tooExpensive, maxCost = result.tooExpensive, cost
+			if !c.anyCheaper(c.opts.InstanceTypes[i+1:], maxCost) {
+				return created, tooExpensive
+			}
+			c.logf("\nTrying only the remaining types that cost less than %s ($%.2f/hr)...\n\n", spec.Type, cost)
+		case result.hadFailure && len(created) < c.opts.Count:
+			c.logf("\nType %s had failures, trying next type...\n\n", spec.Type)
+		}
+	}
+
+	if len(created) < c.opts.Count {
+		return created, tooExpensive
+	}
+	return created, nil
+}
+
+// anyCheaper reports whether any of specs is known to cost less than maxCost.
+func (c *createContext) anyCheaper(specs []InstanceSpec, maxCost float64) bool {
+	for _, spec := range specs {
+		if cost, ok := c.hourlyCost(spec); ok && cost < maxCost {
+			return true
+		}
+	}
+	return false
+}
+
+// hourlyCost estimates what the billing checks charge per hour for spec.
+func (c *createContext) hourlyCost(spec InstanceSpec) (float64, bool) {
+	if c.allInstanceTypes == nil {
+		return 0, false
+	}
+	return c.allInstanceTypes.HourlyCost(spec.Type, spec.DiskGB)
 }
 
 // createWorkspace creates a workspace with the specified instance type and name
