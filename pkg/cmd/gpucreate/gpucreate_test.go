@@ -16,6 +16,7 @@ import (
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/brevdev/brev-cli/pkg/terminal"
+	resty "github.com/go-resty/resty/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -44,10 +45,12 @@ type MockGPUCreateStore struct {
 	CreateErrorTypes          map[string]error // Errors for specific instance types
 	EnvironmentStatuses       map[string]devplanev1.EnvironmentStatus
 	EnvironmentStatusMessages map[string]string
+	CreateAttempts            []string // Instance types passed to CreateWorkspace, including failed calls
 	CreatedOptions            []*store.CreateWorkspacesOptions
 	CreatedWorkspaces         []*entity.Workspace
 	DeletedWorkspaceIDs       []string
 	FetchedLifeCycleScriptIDs []string
+	AllInstanceTypes          *gpusearch.AllInstanceTypesResponse // Replaces the default org instance-type listing when set
 }
 
 func NewMockGPUCreateStore() *MockGPUCreateStore {
@@ -93,6 +96,7 @@ func (m *MockGPUCreateStore) GetEnvironment(_ context.Context, environmentID str
 }
 
 func (m *MockGPUCreateStore) CreateWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
+	m.CreateAttempts = append(m.CreateAttempts, options.InstanceType)
 	// Check for type-specific errors first
 	if err, ok := m.CreateErrorTypes[options.InstanceType]; ok {
 		return nil, err
@@ -119,6 +123,9 @@ func (m *MockGPUCreateStore) GetWorkspaceByNameOrID(orgID string, nameOrID strin
 }
 
 func (m *MockGPUCreateStore) GetAllInstanceTypesWithCloudCreds(orgID string) (*gpusearch.AllInstanceTypesResponse, error) {
+	if m.AllInstanceTypes != nil {
+		return m.AllInstanceTypes, nil
+	}
 	return &gpusearch.AllInstanceTypesResponse{
 		AllInstanceTypes: []gpusearch.InstanceType{
 			{Type: "test.fail.quota", CloudCredID: "testkube-brev-test"},
@@ -1214,6 +1221,142 @@ func TestRunGPUCreateLifecycle(t *testing.T) {
 			}
 			for _, want := range tc.wantErrHas {
 				assert.ErrorContains(t, err, want)
+			}
+		})
+	}
+}
+
+// badRequestError returns the error the store produces for an HTTP 400 API response with the given body.
+func badRequestError(t *testing.T, body string) error {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	resp, err := resty.New().R().Post(srv.URL)
+	require.NoError(t, err)
+	return store.NewHTTPResponseError(resp)
+}
+
+// billingTestListing prices the instance types used by the billing rejection tests.
+var billingTestListing = &gpusearch.AllInstanceTypesResponse{AllInstanceTypes: []gpusearch.InstanceType{
+	{Type: "big", CloudCredID: "cc", BasePrice: gpusearch.BasePrice{Amount: "4.00"}},
+	{Type: "same", CloudCredID: "cc", BasePrice: gpusearch.BasePrice{Amount: "4.00"}},
+	{Type: "small", CloudCredID: "cc", BasePrice: gpusearch.BasePrice{Amount: "2.00"}},
+	{Type: "unpriced", CloudCredID: "cc"},
+}}
+
+// runCreate runs RunGPUCreate over types and returns the instance types it tried and created.
+func runCreate(mock *MockGPUCreateStore, types []string, count int) (attempts, created []string, err error) {
+	var specs []InstanceSpec
+	for _, instanceType := range types {
+		specs = append(specs, InstanceSpec{Type: instanceType})
+	}
+	err = RunGPUCreate(context.Background(), terminal.New(), mock, GPUCreateOptions{
+		Name: "repro", Count: count, Parallel: 1, InstanceTypes: specs, Detached: true,
+	})
+	for _, ws := range mock.CreatedWorkspaces {
+		created = append(created, ws.InstanceType)
+	}
+	return mock.CreateAttempts, created, err
+}
+
+func TestRunGPUCreateBillingRejections(t *testing.T) {
+	creditExhausted := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"CREDIT_EXHAUSTED","message":"Credits are exhausted."}]}`)
+	insufficientCredits := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"INSUFFICIENT_CREDITS","message":"Insufficient credits to fund 30 minutes of runtime."}]}`)
+	spendingLimit := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"RESOURCE_LIMIT_EXCEEDED","message":"Organization spending limit exceeded. Contact support to increase your limit."}]}`)
+	unnamed := badRequestError(t, `{"errors":[{"type":"BadRequestError","message":"Bad Request"}]}`)
+
+	cases := []struct {
+		name         string
+		errs         map[string]error
+		types        []string
+		count        int
+		wantAttempts []string
+		wantCreated  []string
+		wantErr      string
+	}{
+		{
+			name:         "out of credits stops before trying other types",
+			errs:         map[string]error{"big": creditExhausted},
+			types:        []string{"big", "small"},
+			count:        1,
+			wantAttempts: []string{"big"},
+			wantErr:      "organization 'test-org' is out of credits",
+		},
+		{
+			name:         "out of credits stops the remaining instances of the type",
+			errs:         map[string]error{"big": creditExhausted},
+			types:        []string{"big", "small"},
+			count:        3,
+			wantAttempts: []string{"big"},
+			wantErr:      "organization 'test-org' is out of credits",
+		},
+		{
+			name:         "spending limit skips types that cost as much or have no price, then tries a cheaper one",
+			errs:         map[string]error{"big": spendingLimit},
+			types:        []string{"big", "same", "unpriced", "small"},
+			count:        1,
+			wantAttempts: []string{"big", "small"},
+			wantCreated:  []string{"small"},
+		},
+		{
+			name:         "insufficient credits also tries only cheaper types",
+			errs:         map[string]error{"big": insufficientCredits},
+			types:        []string{"big", "same", "unpriced", "small"},
+			count:        1,
+			wantAttempts: []string{"big", "small"},
+			wantCreated:  []string{"small"},
+		},
+		{
+			name:         "insufficient credits with a single type in the list stops there",
+			errs:         map[string]error{"big": insufficientCredits},
+			types:        []string{"big"},
+			count:        1,
+			wantAttempts: []string{"big"},
+			wantErr:      "doesn't have enough credits to run big for 30 minutes",
+		},
+		{
+			name:         "spending limit on the cheapest type stops, since every other type costs more",
+			errs:         map[string]error{"small": spendingLimit},
+			types:        []string{"small", "big"},
+			count:        1,
+			wantAttempts: []string{"small"},
+			wantErr:      "small would put organization 'test-org' over its hourly spending limit",
+		},
+		{
+			name:         "spending limit moves the remaining instances to a cheaper type",
+			errs:         map[string]error{"big": spendingLimit},
+			types:        []string{"big", "small"},
+			count:        3,
+			wantAttempts: []string{"big", "small", "small", "small"},
+			wantCreated:  []string{"small", "small", "small"},
+		},
+		{
+			name:         "unnamed failure still falls through to the next type",
+			errs:         map[string]error{"big": unnamed},
+			types:        []string{"big", "same"},
+			count:        1,
+			wantAttempts: []string{"big", "same"},
+			wantCreated:  []string{"same"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := NewMockGPUCreateStore()
+			mock.AllInstanceTypes = billingTestListing
+			mock.CreateErrorTypes = tc.errs
+
+			attempts, created, err := runCreate(mock, tc.types, tc.count)
+
+			assert.Equal(t, tc.wantAttempts, attempts)
+			assert.Equal(t, tc.wantCreated, created)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
 			}
 		})
 	}

@@ -2,7 +2,7 @@ package exec
 
 import (
 	"bufio"
-	"errors"
+	stderrors "errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -55,6 +55,7 @@ type ExecStore interface {
 	refresh.RefreshStore
 	GetOrganizations(options *store.GetOrganizationsOptions) ([]entity.Organization, error)
 	GetWorkspaces(organizationID string, options *store.GetWorkspacesOptions) ([]entity.Workspace, error)
+	GetAuthTokens() (*entity.AuthTokens, error)
 }
 
 func NewCmdExec(t *terminal.Terminal, store ExecStore, noLoginStartStore ExecStore) *cobra.Command {
@@ -90,6 +91,11 @@ func NewCmdExec(t *terminal.Terminal, store ExecStore, noLoginStartStore ExecSto
 				return breverrors.NewValidationError("command is required")
 			}
 
+			// Heads-up only: exec can still succeed without credentials if the SSH config is warm.
+			if hasNoSavedCredentials(store) {
+				fmt.Fprintf(os.Stderr, "No saved Brev credentials. Trying with your existing SSH config; you'll be prompted to log in if it fails.\n")
+			}
+
 			// Run on each instance
 			var errors error
 			for _, instanceName := range instanceNames {
@@ -111,7 +117,7 @@ func NewCmdExec(t *terminal.Terminal, store ExecStore, noLoginStartStore ExecSto
 				}
 			}
 			if errors != nil {
-				return breverrors.WrapAndTrace(errors)
+				return breverrors.WrapAndTrace(flattenMultiInstanceErr(errors))
 			}
 			return nil
 		},
@@ -176,6 +182,43 @@ func parseCommand(command string) (string, error) {
 	return command, nil
 }
 
+// flattenMultiInstanceErr drops error types so one instance's exit code can't become the process's.
+func flattenMultiInstanceErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	return stderrors.New(err.Error())
+}
+
+type authTokenGetter interface {
+	GetAuthTokens() (*entity.AuthTokens, error)
+}
+
+// hasNoSavedCredentials reports whether credentials are missing or empty; it does not validate them.
+func hasNoSavedCredentials(sstore authTokenGetter) bool {
+	tokens, err := sstore.GetAuthTokens()
+	if err != nil {
+		var notFound *breverrors.CredentialsFileNotFound
+		return stderrors.As(err, &notFound)
+	}
+	if tokens == nil {
+		return true
+	}
+	return tokens.AccessToken == "" && tokens.RefreshToken == "" && strings.TrimSpace(tokens.APIKey) == ""
+}
+
+// sshConnectionFailedExitCode is ssh's own failure code; any other code is the remote command's.
+const sshConnectionFailedExitCode = 255
+
+// exitCodeOf returns the process exit code for err, or -1 if err is not an exit error.
+func exitCodeOf(err error) int {
+	var exitErr *exec.ExitError
+	if stderrors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
+}
+
 func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID string, host bool, command string) error {
 	// Determine SSH alias: use the workspace name directly (with -host suffix if needed)
 	sshName := workspaceNameOrID
@@ -194,11 +237,13 @@ func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID st
 		return nil
 	}
 
-	// The first attempt already is the execution. A non-zero remote status, or
-	// an SSH session that died after the command may have started, must not be
-	// run again: the instance can still be RUNNING with the original process
-	// (or its output) in place. Only a failure from before the session exists
-	// may fall through to the refresh-and-retry path below.
+	// The connection worked and the command itself failed, so skip the recovery path.
+	var remoteErr breverrors.RemoteExitError
+	if stderrors.As(err, &remoteErr) {
+		return remoteErr
+	}
+
+	// Retry only when SSH confirms the command could not have started.
 	if !sshFailureAllowsReplay(err) {
 		return breverrors.WrapAndTrace(err)
 	}
@@ -238,12 +283,22 @@ func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID st
 		// instance and what to check.
 		return err //nolint:wrapcheck // do not present stack trace for this error
 	}
-	err = runExecSSH(sshName, command, 10)
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
+	return runAndTrack(sstore, sshName, workspaceNameOrID, command)
+}
+
+// runAndTrack runs the command after recovery.
+func runAndTrack(sstore ExecStore, sshName string, workspaceNameOrID string, command string) error {
+	err := runExecSSH(sshName, command, 10)
+	if err == nil {
+		go trackExecAnalytics(sstore, workspaceNameOrID)
+		return nil
 	}
-	go trackExecAnalytics(sstore, workspaceNameOrID)
-	return nil
+
+	var remoteErr breverrors.RemoteExitError
+	if stderrors.As(err, &remoteErr) {
+		return remoteErr
+	}
+	return breverrors.WrapAndTrace(err)
 }
 
 func trackExecAnalytics(sstore ExecStore, workspaceNameOrID string) {
@@ -287,27 +342,18 @@ func (e *sshAttemptError) Error() string {
 
 func (e *sshAttemptError) Unwrap() error { return e.err }
 
-func newSSHAttemptError(err error, diag string) error {
-	code := -1
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		code = exitErr.ExitCode()
-	}
-	return &sshAttemptError{err: err, exitCode: code, diag: diag}
-}
-
 // sshFailureAllowsReplay reports whether the remote command is known not to
 // have started, so the caller may wait for SSH and run it once. A non-zero
 // remote status, a session that dropped, or an unrecognized ssh failure is
 // not replayed: the command may already be running.
 func sshFailureAllowsReplay(err error) bool {
 	var attempt *sshAttemptError
-	if !errors.As(err, &attempt) {
+	if !stderrors.As(err, &attempt) {
 		return false
 	}
 	// OpenSSH uses 255 for its own failures and passes every other status
 	// through from the remote command.
-	if attempt.exitCode != 255 {
+	if attempt.exitCode != sshConnectionFailedExitCode {
 		return false
 	}
 	return sshDiagIsPreSession(attempt.diag)
@@ -382,7 +428,7 @@ func runSSHWithTimeout(sshAlias string, command string, connectTimeoutSecs int) 
 	_ = diagFile.Close()
 	defer os.Remove(diagPath)
 
-	cmd := fmt.Sprintf("%s && ssh -T -E %s -o ConnectTimeout=%d -o LogLevel=ERROR %s '%s'",
+	cmd := fmt.Sprintf("%s && exec ssh -T -E %s -o ConnectTimeout=%d -o LogLevel=ERROR %s '%s'",
 		agentCmd, shellSingleQuote(diagPath), connectTimeoutSecs, sshAlias, escapedCmd)
 
 	sshCmd := exec.Command("bash", "-c", cmd) //nolint:gosec // cmd is user input
@@ -403,7 +449,20 @@ func runSSHWithTimeout(sshAlias string, command string, connectTimeoutSecs int) 
 				_, _ = fmt.Fprintln(os.Stderr)
 			}
 		}
-		return newSSHAttemptError(err, diag)
+		if code := exitCodeOf(err); code == sshConnectionFailedExitCode {
+			return &sshAttemptError{err: err, exitCode: code, diag: diag}
+		}
 	}
-	return nil
+	return classifySSHError(err)
+}
+
+// classifySSHError separates a remote command failure from an ssh connection failure.
+func classifySSHError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if code := exitCodeOf(err); code > 0 && code != sshConnectionFailedExitCode {
+		return breverrors.RemoteExitError{Code: code}
+	}
+	return breverrors.WrapAndTrace(err)
 }

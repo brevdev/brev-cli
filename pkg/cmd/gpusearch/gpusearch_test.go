@@ -627,6 +627,37 @@ func TestAllInstanceTypesResponseLookup(t *testing.T) {
 	})
 }
 
+func TestAllInstanceTypesResponseHourlyCost(t *testing.T) {
+	resp := &AllInstanceTypesResponse{
+		AllInstanceTypes: []InstanceType{
+			{Type: "bundled", BasePrice: BasePrice{Amount: "2.50"}, SupportedStorage: []Storage{{Size: "500GiB"}}},
+			{Type: "flex", BasePrice: BasePrice{Amount: "2.00"}, SupportedStorage: []Storage{{Size: "100GiB", PricePerGBHr: BasePrice{Amount: "0.001"}}}},
+			{Type: "unpriced"},
+		},
+	}
+
+	cases := []struct {
+		name         string
+		instanceType string
+		diskGB       float64
+		want         float64
+		wantOK       bool
+	}{
+		{"storage bundled into the base price", "bundled", 1000, 2.50, true},
+		{"requested disk at the storage price", "flex", 500, 2.50, true},
+		{"default disk size when none is requested", "flex", 0, 2.10, true},
+		{"type without a price", "unpriced", 0, 0, false},
+		{"unknown type", "missing", 0, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := resp.HourlyCost(tc.instanceType, tc.diskGB)
+			assert.Equal(t, tc.wantOK, ok)
+			assert.InDelta(t, tc.want, got, 1e-9)
+		})
+	}
+}
+
 // trackingStore is a GPUSearchStore mock that records the includeCPU flag passed to
 // GetInstanceTypes so command dispatch tests can assert which search path executed.
 // It returns an empty (but non-nil) response by default so RunGPUSearch/RunCPUSearch
