@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := fast-build
 VERSION := dev-$(shell git rev-parse HEAD | cut -c 1-8)
 
-# Cross-compilation via Docker (golang:1.25 native Linux container).
+# Cross-compilation via Docker (golang:1.26.11 native Linux container).
 # When arch=<GOOS>/<GOARCH> is provided, spin up a container that matches
 # the target platform so CGO uses the native Linux gcc/GNU ld toolchain
 _GOMODCACHE := $(shell go env GOMODCACHE)
@@ -16,7 +16,7 @@ ifdef arch
     -e GOPRIVATE=github.com/brevdev/* \
     -e GONOSUMDB=github.com/brevdev/* \
     -w /app \
-    golang:1.25
+    golang:1.26.11
 else
   _BUILD_PREFIX := CGO_ENABLED=1
 endif
@@ -142,7 +142,7 @@ release: install-tools
 # See: https://goreleaser.com/limitations/cgo (goreleaser needs explicit instructions for CGO builds)
 # See: https://github.com/goreleaser/goreleaser-cross (docker image with cross-compilers for CGO builds)
 # See: https://github.com/goreleaser/example-cross (example of using goreleaser-cross)
-GOLANG_CROSS_VERSION ?= v1.24.5
+GOLANG_CROSS_VERSION ?= v1.25.0
 BREV_MODULE ?= github.com/brevdev/brev-cli
 
 # Dry-run build using goreleaser-cross
