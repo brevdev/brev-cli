@@ -1282,3 +1282,146 @@ func TestUpdate_WritesWSLConfigWhenCertNotRequired(t *testing.T) {
 		t.Error("WriteBrevSSHConfigWSL should be called when certs are not required")
 	}
 }
+
+// existingBrevSSHConfigForUpsert has three workspaces: alpha (plain Host +
+// -host), beta (cert Match + -host), and gamma (plain Host + -host).
+const existingBrevSSHConfigForUpsert = `# included in /home/user/.ssh/config
+Host alpha
+  IdentityFile "/k"
+  User ubuntu
+  HostName a.example.com
+  Port 2201
+Host alpha-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName a-host.example.com
+  Port 2202
+Match host beta exec "mint beta"
+  IdentityFile "/c"
+  User ubuntu
+  HostName b.example.com
+  Port 2203
+Host beta-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName b-host.example.com
+  Port 2204
+Host gamma
+  IdentityFile "/k"
+  User ubuntu
+  HostName g.example.com
+  Port 2205
+Host gamma-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName g-host.example.com
+  Port 2206
+`
+
+func TestUpsertSSHEntry_ReplacesOneWorkspaceKeepsOthers(t *testing.T) {
+	// Replace beta: its cert Match block and its -host block must both go, and
+	// every alpha/gamma block must survive untouched.
+	newBeta := `Host beta
+  IdentityFile "/k"
+  User ubuntu
+  HostName b-new.example.com
+  Port 9999
+Host beta-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName b-host-new.example.com
+  Port 9998
+`
+	got := upsertSSHEntry(existingBrevSSHConfigForUpsert, newBeta, []string{"beta", "beta-host"})
+
+	// Leading comment and every other workspace's blocks are kept.
+	if !strings.HasPrefix(got, "# included in") {
+		t.Errorf("header should be kept:\n%s", got)
+	}
+	for _, keep := range []string{"Host alpha\n", "Host alpha-host\n", "Host gamma\n", "Host gamma-host\n"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("expected %q kept:\n%s", keep, got)
+		}
+	}
+	for _, keep := range []string{"a.example.com", "a-host.example.com", "g.example.com", "g-host.example.com"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("expected other workspace endpoint %q kept:\n%s", keep, got)
+		}
+	}
+
+	// beta's old cert Match block and both old endpoints are gone.
+	if strings.Contains(got, "Match host beta exec") {
+		t.Errorf("old cert Match block for beta should be replaced:\n%s", got)
+	}
+	if strings.Contains(got, "b.example.com") || strings.Contains(got, "b-host.example.com") {
+		t.Errorf("old beta endpoints should be removed:\n%s", got)
+	}
+
+	// beta's new endpoints are present, exactly once per alias.
+	if !strings.Contains(got, "b-new.example.com") || !strings.Contains(got, "b-host-new.example.com") {
+		t.Errorf("new beta endpoints should be present:\n%s", got)
+	}
+	if n := strings.Count(got, "Host beta\n"); n != 1 {
+		t.Errorf("expected exactly 1 'Host beta', got %d:\n%s", n, got)
+	}
+	if n := strings.Count(got, "Host beta-host\n"); n != 1 {
+		t.Errorf("expected exactly 1 'Host beta-host', got %d:\n%s", n, got)
+	}
+}
+
+func TestUpsertSSHEntry_AppendsNewAlias(t *testing.T) {
+	entry := `Host delta
+  IdentityFile "/k"
+  User ubuntu
+  HostName d.example.com
+  Port 3001
+Host delta-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName d-host.example.com
+  Port 3002
+`
+	got := upsertSSHEntry(existingBrevSSHConfigForUpsert, entry, []string{"delta", "delta-host"})
+
+	// Nothing existing is dropped.
+	for _, keep := range []string{"Host alpha\n", "Match host beta exec", "Host gamma\n"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("expected existing block %q kept:\n%s", keep, got)
+		}
+	}
+	// The new alias is appended.
+	if !strings.Contains(got, "Host delta\n") || !strings.Contains(got, "Host delta-host\n") {
+		t.Errorf("new delta entry should be appended:\n%s", got)
+	}
+}
+
+func TestUpsertSSHEntry_RemovesWithoutReappendingWhenEntryEmpty(t *testing.T) {
+	// A defensive check that alias matching is exact and scoped: removing "alpha"
+	// must not touch "alpha-host" unless that alias is also passed.
+	got := upsertSSHEntry(existingBrevSSHConfigForUpsert, "", []string{"alpha"})
+	if strings.Contains(got, "Host alpha\n") {
+		t.Errorf("Host alpha block should be removed:\n%s", got)
+	}
+	if !strings.Contains(got, "Host alpha-host\n") {
+		t.Errorf("Host alpha-host must remain when only 'alpha' is dropped:\n%s", got)
+	}
+}
+
+func TestSSHEntryAlias(t *testing.T) {
+	cases := map[string]string{
+		"Host alpha":                   "alpha",
+		"Host alpha-host":              "alpha-host",
+		`Match host beta exec "mint"`:  "beta",
+		"  IdentityFile /k":            "", // indented body line is not a header
+		"# included in /x":             "",
+	}
+	for line, want := range cases {
+		if isSSHEntryHeader(line) {
+			if got := sshEntryAlias(line); got != want {
+				t.Errorf("sshEntryAlias(%q) = %q, want %q", line, got, want)
+			}
+		} else if want != "" {
+			t.Errorf("isSSHEntryHeader(%q) = false, expected a header with alias %q", line, want)
+		}
+	}
+}

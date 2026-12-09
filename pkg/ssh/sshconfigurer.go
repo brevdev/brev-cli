@@ -339,6 +339,118 @@ func (s SSHConfigurerV2) CreateNewSSHConfig(workspaces []entity.Workspace, nodes
 	return sshConfig, nil
 }
 
+// UpsertWorkspace writes (or replaces) the SSH config entry for a single
+// workspace without rewriting the whole brev SSH config. The periodic full
+// refresh (and `brev refresh`) still own the complete file; this keeps an
+// on-demand `brev shell` from depending on — or blocking on — the rest of the
+// org's live SSH lookups. It deliberately does NOT call Update, which replaces
+// the whole file.
+func (s SSHConfigurerV2) UpsertWorkspace(workspace entity.Workspace) error {
+	pkPath, err := s.store.GetPrivateKeyPath()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	cloudflaredBinaryPath, err := s.store.GetBrevCloudflaredBinaryPath()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	certRequired := isSSHCertRequired()
+	entry, err := makeSSHConfigEntryV2(workspace, pkPath, cloudflaredBinaryPath, true, certRequired)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+
+	existing, err := s.readBrevSSHConfig()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+
+	alias := string(workspace.GetLocalIdentifier())
+	newConfig := upsertSSHEntry(existing, entry, []string{alias, fmt.Sprintf("%s-host", alias)})
+
+	err = s.store.WriteBrevSSHConfig(newConfig)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	err = s.EnsureConfigHasInclude()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	return nil
+}
+
+// readBrevSSHConfig returns the current brev SSH config contents, or "" if the
+// file does not exist yet.
+func (s SSHConfigurerV2) readBrevSSHConfig() (string, error) {
+	path, err := s.store.GetBrevSSHConfigPath()
+	if err != nil {
+		return "", breverrors.WrapAndTrace(err)
+	}
+	exists, err := s.store.FileExists(path)
+	if err != nil {
+		return "", breverrors.WrapAndTrace(err)
+	}
+	if !exists {
+		return "", nil
+	}
+	content, err := s.store.GetFileAsString(path)
+	if err != nil {
+		return "", breverrors.WrapAndTrace(err)
+	}
+	return content, nil
+}
+
+// upsertSSHEntry removes every Host and Match block whose alias is in aliases,
+// then appends entry. A workspace owns up to three blocks (an optional cert
+// `Match host <name>`, `Host <name>`, and `Host <name>-host`), so callers pass
+// both the name and name-host aliases to replace them all. Other workspaces'
+// blocks and the leading comment are preserved.
+func upsertSSHEntry(existing, entry string, aliases []string) string {
+	drop := make(map[string]bool, len(aliases))
+	for _, a := range aliases {
+		drop[a] = true
+	}
+
+	var kept []string
+	skipping := false
+	for _, line := range strings.Split(existing, "\n") {
+		if isSSHEntryHeader(line) {
+			skipping = drop[sshEntryAlias(line)]
+		}
+		if !skipping {
+			kept = append(kept, line)
+		}
+	}
+
+	result := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if result != "" {
+		result += "\n"
+	}
+	return result + entry
+}
+
+// isSSHEntryHeader reports whether line begins a new SSH config block. Block
+// bodies are indented, so only the unindented Host/Match host lines match.
+func isSSHEntryHeader(line string) bool {
+	return strings.HasPrefix(line, "Host ") || strings.HasPrefix(line, "Match host ")
+}
+
+// sshEntryAlias returns the alias a block header targets: the 2nd field of a
+// `Host <alias>` line or the 3rd field of a `Match host <alias> exec ...` line.
+func sshEntryAlias(line string) string {
+	fields := strings.Fields(line)
+	if strings.HasPrefix(line, "Match host ") {
+		if len(fields) >= 3 {
+			return fields[2]
+		}
+		return ""
+	}
+	if len(fields) >= 2 {
+		return fields[1]
+	}
+	return ""
+}
+
 func makeNewSSHConfig(configPath string, workspaces []entity.Workspace, pkpath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) {
 	sshConfig := fmt.Sprintf("# included in %s\n", configPath)
 	for _, w := range workspaces {

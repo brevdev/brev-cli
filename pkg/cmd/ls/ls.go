@@ -412,7 +412,10 @@ func (ls Ls) RunWorkspaces(ctx context.Context, cliAuth auth.CLIAuth, org *entit
 	}
 	go func() {
 		defer wg.Done()
-		allWorkspaces, wsErr = ls.lsStore.GetWorkspaces(org.ID, nil)
+		// Lite: ls renders name, status, build, machine, GPU and the per-user
+		// filter, none of which need the live Skybridge SSH port (SysUsers). Skip
+		// it so one slow port lookup can't stall the whole list (BREV-14047).
+		allWorkspaces, wsErr = ls.lsStore.GetWorkspaces(org.ID, &store.GetWorkspacesOptions{Lite: true})
 	}()
 	go func() {
 		defer wg.Done()

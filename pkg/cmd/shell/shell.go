@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	nodev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 
 	"github.com/brevdev/brev-cli/pkg/analytics"
+	"github.com/brevdev/brev-cli/pkg/auth"
 	"github.com/brevdev/brev-cli/pkg/cmd/completions"
 	"github.com/brevdev/brev-cli/pkg/cmd/hello"
 	"github.com/brevdev/brev-cli/pkg/cmd/refresh"
@@ -47,6 +49,7 @@ type ShellStore interface {
 	refresh.RefreshStore
 	GetOrganizations(options *store.GetOrganizationsOptions) ([]entity.Organization, error)
 	GetWorkspaces(organizationID string, options *store.GetWorkspacesOptions) ([]entity.Workspace, error)
+	GetWorkspace(workspaceID string) (*entity.Workspace, error)
 	GetAccessToken() (string, error)
 }
 
@@ -81,14 +84,15 @@ func runShellCommand(t *terminal.Terminal, sstore ShellStore, workspaceNameOrID 
 		return breverrors.WrapAndTrace(err)
 	}
 	s := t.NewSpinner()
-	target, err := util.ResolveWorkspaceOrNode(sstore, workspaceNameOrID)
+
+	// Resolve connection details for the target only, never the whole org list.
+	workspace, node, err := resolveShellTarget(sstore, workspaceNameOrID)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	if target.Node != nil {
-		return shellIntoExternalNode(sstore, target.Node)
+	if node != nil {
+		return shellIntoExternalNode(sstore, node)
 	}
-	workspace := target.Workspace
 
 	if err := util.RequireRunning(workspace); err != nil {
 		return err //nolint:wrapcheck // do not present stack trace for this error
@@ -101,39 +105,132 @@ func runShellCommand(t *terminal.Terminal, sstore ShellStore, workspaceNameOrID 
 	sshName := string(localIdentifier)
 
 	printResolvedSSHTarget(sshName)
-	err = runSSHWithOptions(sshName, host, false)
-	if err == nil {
+	if sshErr := runSSHWithOptions(sshName, host, false); sshErr == nil {
 		trackShellAnalytics(sstore, workspace)
 		return nil
 	}
 	_, _ = fmt.Fprintln(os.Stderr, "\nConnection failed, refreshing SSH config and retrying...")
 
-	refreshRes := refresh.RunRefreshAsync(sstore)
-
-	workspace, err = util.GetUserWorkspaceByNameOrIDErr(sstore, workspaceNameOrID)
-	if err != nil {
+	// Single-target refresh: write only this workspace's SSH config entry, so an
+	// unrelated workspace's live SSH lookup can't block or slow this connection.
+	writeTargetConfig := func() error {
+		return refresh.RunRefreshWorkspace(sstore, *workspace)
+	}
+	if err := writeTargetConfig(); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	if err := util.RequireRunning(workspace); err != nil {
-		return err //nolint:wrapcheck // do not present stack trace for this error
-	}
 
-	err = refreshRes.Await()
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
 	printResolvedSSHTarget(sshName)
-	err = util.WaitForSSHToBeAvailable(sshName, s, func() error { return refresh.RunRefreshAsync(sstore).Await() })
-	if err != nil {
+	if err := util.WaitForSSHToBeAvailable(sshName, s, writeTargetConfig); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	err = runSSH(sshName, host)
-	if err != nil {
+	if err := runSSH(sshName, host); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 	trackShellAnalytics(sstore, workspace)
 
 	return nil
+}
+
+// resolveShellTarget resolves a shell argument to exactly one of a workspace or
+// a Brev Connect node, fetching connection details only for the target:
+//
+//   - An exact id uses GetWorkspace, kept only if it is in the active org and
+//     (unless this is an API key) CanShow allows it. A 404 falls through to the
+//     name and node lookup; a 403/500 is returned.
+//   - A name uses one lite (SysUsers-free) org list to find the id, then
+//     GetWorkspace for that id.
+//   - Otherwise a Brev Connect machine lookup is attempted.
+func resolveShellTarget(sstore ShellStore, nameOrID string) (*entity.Workspace, *nodev1.ExternalNode, error) {
+	if ws, idErr := sstore.GetWorkspace(nameOrID); idErr == nil {
+		visible, err := shellWorkspaceVisible(sstore, ws)
+		if err != nil {
+			return nil, nil, breverrors.WrapAndTrace(err)
+		}
+		if visible {
+			return ws, nil, nil
+		}
+		// Resolved, but not a valid target in this context: fall through.
+	} else if !store.IsNetworkErrorWithStatus(idErr, []int{http.StatusNotFound}) {
+		return nil, nil, breverrors.WrapAndTrace(idErr)
+	}
+
+	org, err := sstore.GetActiveOrganizationOrDefault()
+	if err != nil {
+		return nil, nil, breverrors.WrapAndTrace(err)
+	}
+
+	ws, found, err := findShellWorkspaceByNameLite(sstore, org.ID, nameOrID)
+	if err != nil {
+		return nil, nil, breverrors.WrapAndTrace(err)
+	}
+	if found {
+		full, err := sstore.GetWorkspace(ws.ID)
+		if err != nil {
+			return nil, nil, breverrors.WrapAndTrace(err)
+		}
+		return full, nil, nil
+	}
+
+	nodeResult, err := util.FindExternalNode(sstore, nameOrID)
+	if err != nil {
+		return nil, nil, breverrors.WrapAndTrace(err)
+	}
+	if nodeResult == nil {
+		return nil, nil, breverrors.NewValidationError(fmt.Sprintf(
+			"instance or Brev Connect machine with id/name %q not found", nameOrID))
+	}
+	return nil, nodeResult, nil
+}
+
+// shellWorkspaceVisible reports whether a workspace resolved by id is a valid
+// target for the active org and current user (API keys skip the user filter).
+func shellWorkspaceVisible(sstore ShellStore, workspace *entity.Workspace) (bool, error) {
+	org, err := sstore.GetActiveOrganizationOrDefault()
+	if err != nil {
+		return false, breverrors.WrapAndTrace(err)
+	}
+	if workspace.OrganizationID != org.ID {
+		return false, nil
+	}
+	if auth.IsAPIKeyAuthStore(sstore) {
+		return true, nil
+	}
+	user, err := sstore.GetCurrentUser()
+	if err != nil {
+		return false, breverrors.WrapAndTrace(err)
+	}
+	return workspace.CanShow(user.ID), nil
+}
+
+// findShellWorkspaceByNameLite finds a single workspace by name or id using one
+// SysUsers-free org list, so a stalled Skybridge lookup can't block resolution.
+func findShellWorkspaceByNameLite(sstore ShellStore, orgID, nameOrID string) (*entity.Workspace, bool, error) {
+	options := &store.GetWorkspacesOptions{Name: nameOrID, Lite: true}
+	if !auth.IsAPIKeyAuthStore(sstore) {
+		user, err := sstore.GetCurrentUser()
+		if err != nil {
+			return nil, false, breverrors.WrapAndTrace(err)
+		}
+		options.UserID = user.ID
+	}
+	workspaces, err := sstore.GetWorkspaces(orgID, options)
+	if err != nil {
+		return nil, false, breverrors.WrapAndTrace(err)
+	}
+	if len(workspaces) == 0 {
+		return nil, false, nil
+	}
+	if len(workspaces) > 1 {
+		workspaces = store.FilterNonFailedWorkspaces(workspaces)
+		if len(workspaces) == 0 {
+			return nil, false, breverrors.NewValidationError(fmt.Sprintf("instance with id/name %s is a failed workspace", nameOrID))
+		}
+		if len(workspaces) > 1 {
+			return nil, false, breverrors.NewValidationError(fmt.Sprintf("multiple instances found with name %s", nameOrID))
+		}
+	}
+	return &workspaces[0], true, nil
 }
 
 func trackShellAnalytics(sstore ShellStore, workspace *entity.Workspace) {

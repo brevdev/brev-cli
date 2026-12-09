@@ -344,10 +344,14 @@ func (s AuthHTTPStore) GetLaunchableLifeCycleScript(launchableID, scriptID strin
 type GetWorkspacesOptions struct {
 	UserID string
 	Name   string
+	// Lite requests the SysUsers-free list from the API: no live Skybridge SSH
+	// port lookup (which can stall the whole org list). Listing and name
+	// resolution don't need the live port, so they set this.
+	Lite bool
 }
 
 func (s AuthHTTPStore) GetWorkspaces(organizationID string, options *GetWorkspacesOptions) ([]entity.Workspace, error) {
-	workspaces, err := s.getWorkspaces(organizationID)
+	workspaces, err := s.getWorkspaces(organizationID, options != nil && options.Lite)
 	if err != nil {
 		return nil, breverrors.WrapAndTrace(err)
 	}
@@ -474,13 +478,19 @@ func (s AuthHTTPStore) GetAllWorkspaces(options *GetWorkspacesOptions) ([]entity
 	return allWorkspaces, nil
 }
 
-func (s AuthHTTPStore) getWorkspaces(organizationID string) ([]entity.Workspace, error) {
+func (s AuthHTTPStore) getWorkspaces(organizationID string, lite bool) ([]entity.Workspace, error) {
 	var result []entity.Workspace
-	res, err := s.authHTTPClient.restyClient.R().
+	req := s.authHTTPClient.restyClient.R().
 		SetHeader("Content-Type", "application/json").
 		SetPathParam(orgIDParamName, organizationID).
-		SetResult(&result).
-		Get(workspaceOrgPath)
+		SetResult(&result)
+	if lite {
+		// Ask the API to skip the live Skybridge SSH port (SysUsers) enrichment,
+		// which can stall the whole org list. The server falls back to the fully
+		// enriched response if it doesn't recognize the parameter.
+		req = req.SetQueryParam("attachedData", "list")
+	}
+	res, err := req.Get(workspaceOrgPath)
 	if err != nil {
 		return nil, breverrors.WrapAndTrace(err)
 	}

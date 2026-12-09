@@ -96,6 +96,46 @@ func RunRefresh(store RefreshStore) error {
 	return nil
 }
 
+// RunRefreshWorkspace refreshes the SSH config for a single workspace only. It
+// mirrors RunRefresh's local setup (cloudflared binary, private key) but writes
+// just this workspace's entry via UpsertWorkspace, so `brev shell` never depends
+// on an org-wide listing or another workspace's live SSH lookup. RunRefresh and
+// RunRefreshAsync still list the org for `brev refresh` and the daemon.
+func RunRefreshWorkspace(store RefreshStore, workspace entity.Workspace) error {
+	cl := GetCloudflare(store)
+	err := cl.DownloadCloudflaredBinaryIfItDNE()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+
+	keys, err := store.GetCurrentUserKeys()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	err = store.WritePrivateKey(keys.PrivateKey)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	privateKeyPath, err := store.GetPrivateKeyPath()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	err = store.Chmod(privateKeyPath, 0o600)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+
+	// One GetEnvironment + one GetNetworkInfo for this workspace — the same SSH
+	// target source of truth the full refresh uses.
+	resolved := resolveSingleWorkspaceSSH(store, workspace)
+
+	err = ssh.NewSSHConfigurerV2(store).UpsertWorkspace(resolved)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	return nil
+}
+
 type RefreshRes struct {
 	wg *sync.WaitGroup
 	er error

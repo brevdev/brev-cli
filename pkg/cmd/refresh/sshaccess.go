@@ -94,6 +94,33 @@ func enrichWorkspacesWithSSHAccess(ctx context.Context, client environmentSSHCli
 	return workspaces
 }
 
+// resolveSingleWorkspaceSSH enriches one workspace with its live SSH target
+// (portId, cert eligibility, provider host) using the same source of truth as
+// the full refresh — one GetEnvironment + one GetNetworkInfo — without touching
+// any other workspace. On any lookup failure it returns the workspace unchanged
+// so the caller can still fall back to the existing/legacy entry.
+func resolveSingleWorkspaceSSH(store RefreshStore, workspace entity.Workspace) entity.Workspace {
+	if workspace.Status != entity.Running {
+		return workspace
+	}
+
+	user, err := store.GetCurrentUser()
+	if err != nil {
+		log.Printf("workspace SSH access: current user lookup failed, using legacy configuration for %s: %v", workspace.ID, err)
+		return workspace
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), sshAccessLookupTimeout)
+	defer cancel()
+
+	resolved, err := resolveWorkspaceSSH(ctx, store.DevPlane().Environments, user.ID, workspace)
+	if err != nil {
+		log.Printf("workspace SSH access: using legacy configuration for %s: %v", workspace.ID, err)
+		return workspace
+	}
+	return resolved
+}
+
 func resolveWorkspaceSSH(
 	ctx context.Context,
 	client environmentSSHClient,
