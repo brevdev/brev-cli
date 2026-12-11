@@ -230,21 +230,9 @@ func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID st
 	// SSH multiplexing (ControlMaster) in the config means subsequent
 	// calls reuse an existing connection and are near-instant.
 	// Use a 5-second connect timeout so we fail fast if the instance is down.
-	err := runSSHWithTimeout(sshName, command, 5)
-	if err == nil {
-		// Success — fire analytics in background and return
-		go trackExecAnalytics(sstore, workspaceNameOrID)
-		return nil
+	if done, err := runWithExistingSSHConfig(sstore, sshName, workspaceNameOrID, command); done {
+		return err
 	}
-
-	// The connection worked and the command itself failed, so skip the recovery path.
-	var remoteErr breverrors.RemoteExitError
-	if stderrors.As(err, &remoteErr) {
-		return remoteErr
-	}
-
-	// SSH failed — now check what's going on with the instance
-	fmt.Fprintf(os.Stderr, "Connection failed, checking instance status...\n")
 
 	workspace, lookupErr := util.GetUserWorkspaceByNameOrIDErr(sstore, workspaceNameOrID)
 	if lookupErr != nil {
@@ -261,7 +249,7 @@ func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID st
 	// a few times.
 	s := t.NewSpinner()
 	refreshRes := refresh.RunRefreshAsync(sstore)
-	if err = refreshRes.Await(); err != nil {
+	if err := refreshRes.Await(); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 
@@ -271,7 +259,7 @@ func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID st
 	}
 	sshName = string(localIdentifier)
 
-	err = util.WaitForSSHToBeAvailable(sshName, s, func() error { return refresh.RunRefreshAsync(sstore).Await() })
+	err := util.WaitForSSHToBeAvailable(sstore, sshName, s, func() error { return refresh.RunRefreshAsync(sstore).Await() })
 	if err != nil {
 		// Wrapping here would sever the error type the renderer uses to decide
 		// whether to dump a stack trace, and the message already names the
@@ -279,6 +267,31 @@ func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID st
 		return err //nolint:wrapcheck // do not present stack trace for this error
 	}
 	return runAndTrack(sstore, sshName, workspaceNameOrID, command)
+}
+
+func runWithExistingSSHConfig(sstore ExecStore, sshName string, workspaceNameOrID string, command string) (bool, error) {
+	sshTarget, err := util.ResolveSSHTarget(sstore, sshName)
+	if err != nil || !sshTarget.FromBrevConfig {
+		fmt.Fprintf(os.Stderr, "Refreshing SSH config for %s...\n", sshName)
+		return false, nil
+	}
+
+	err = runSSHWithTimeout(sshName, command, 5)
+	if err == nil {
+		// Success — fire analytics in background and return
+		go trackExecAnalytics(sstore, workspaceNameOrID)
+		return true, nil
+	}
+
+	// The connection worked and the command itself failed, so skip the recovery path.
+	var remoteErr breverrors.RemoteExitError
+	if stderrors.As(err, &remoteErr) {
+		return true, remoteErr
+	}
+
+	// SSH failed — now check what's going on with the instance
+	fmt.Fprintf(os.Stderr, "Connection failed, checking instance status...\n")
+	return false, nil
 }
 
 // runAndTrack runs the command after recovery.

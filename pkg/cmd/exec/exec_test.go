@@ -2,7 +2,9 @@ package exec
 
 import (
 	stderrors "errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -108,4 +110,31 @@ func TestRemoteExitErrorSurvivesWrapping(t *testing.T) {
 			assert.Equal(t, 4, remoteErr.Code)
 		})
 	}
+}
+
+type keyOnlyExecStore struct {
+	ExecStore
+	privateKeyPath string
+}
+
+func (s keyOnlyExecStore) GetPrivateKeyPath() (string, error) { return s.privateKeyPath, nil }
+
+func TestRunWithExistingSSHConfig_DoesNotConnectWithoutBrevEntry(t *testing.T) {
+	dir := t.TempDir()
+	connectionsFile := filepath.Join(dir, "connections")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-G\" ]; then\n" +
+		"echo 'user sschuur'; echo 'hostname nemotron'; echo 'port 22'; echo 'identityfile ~/.ssh/id_rsa'\n" +
+		"exit 0\n" +
+		"fi\n" +
+		"echo connected >> " + connectionsFile + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	store := keyOnlyExecStore{privateKeyPath: filepath.Join(dir, ".brev", "brev.pem")}
+	done, err := runWithExistingSSHConfig(store, "nemotron", "nemotron", "hostname")
+
+	require.NoError(t, err)
+	assert.False(t, done, "the caller must look up the instance and refresh instead")
+	assert.NoFileExists(t, connectionsFile, "a name with no Brev entry must not be connected to")
 }

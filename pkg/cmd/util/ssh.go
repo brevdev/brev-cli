@@ -1,10 +1,14 @@
 package util
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -45,39 +49,27 @@ func RequireRunning(workspace *entity.Workspace) error {
 // the generated config has no entry for the alias yet and ssh reports "Could not
 // resolve hostname"; retrying the same invocation cannot help, regenerating the
 // config can. Both classes of failure share the same attempt budget.
-func WaitForSSHToBeAvailable(sshAlias string, s *spinner.Spinner, refreshConfig func() error) error {
+func WaitForSSHToBeAvailable(keyStore BrevKeyStore, sshAlias string, s *spinner.Spinner, refreshConfig func() error) error {
 	s.Suffix = " waiting for SSH connection to be available"
 	s.Start()
 	defer s.Stop()
 	for attempt := 1; ; attempt++ {
 		ctx, cancel := context.WithTimeout(context.Background(), sshAvailabilityAttemptTimeout)
-		cmd := exec.CommandContext(ctx, "ssh",
-			"-T",
-			"-o", fmt.Sprintf("ConnectTimeout=%d", sshAvailabilityConnectTimeoutSeconds),
-			"-o", "ConnectionAttempts=1",
-			"-o", "BatchMode=yes",
-			"-o", "NumberOfPasswordPrompts=0",
-			"-o", "RequestTTY=no",
-			"-o", "LogLevel=ERROR",
-			sshAlias,
-			"true",
-		)
-		cmd.WaitDelay = sshAvailabilityWaitDelay
-		out, err := cmd.CombinedOutput()
+		out, err := attemptSSH(ctx, keyStore, sshAlias)
 		timedOut := ctx.Err() == context.DeadlineExceeded
 		cancel()
 		if err == nil {
 			return nil
 		}
 
-		stdErr := strings.TrimSpace(string(out))
+		stdErr := strings.TrimSpace(out)
 		if timedOut {
 			stdErr = fmt.Sprintf("SSH attempt %d timed out after %s", attempt, sshAvailabilityAttemptTimeout)
 		} else if stdErr == "" {
 			stdErr = err.Error()
 		}
 
-		aliasUnresolved := sshAliasUnresolved(stdErr)
+		aliasUnresolved := errors.Is(err, errNoBrevSSHEntry) || sshAliasUnresolved(stdErr)
 		// A failure that will not resolve by waiting (bad credentials, host key
 		// mismatch) fails immediately. It is expected, so print it cleanly
 		// rather than dumping a stack trace.
@@ -111,6 +103,119 @@ func WaitForSSHToBeAvailable(sshAlias string, s *spinner.Spinner, refreshConfig 
 	}
 }
 
+var errNoBrevSSHEntry = errors.New("no Brev SSH config entry")
+
+func attemptSSH(ctx context.Context, keyStore BrevKeyStore, sshAlias string) (string, error) {
+	target, err := resolveSSHTarget(ctx, keyStore, sshAlias)
+	if err != nil {
+		return err.Error(), err
+	}
+	if !target.FromBrevConfig {
+		return fmt.Sprintf("no Brev SSH config entry for %s", sshAlias), errNoBrevSSHEntry
+	}
+
+	cmd := exec.CommandContext(ctx, "ssh",
+		"-T",
+		"-o", fmt.Sprintf("ConnectTimeout=%d", sshAvailabilityConnectTimeoutSeconds),
+		"-o", "ConnectionAttempts=1",
+		"-o", "BatchMode=yes",
+		"-o", "NumberOfPasswordPrompts=0",
+		"-o", "RequestTTY=no",
+		"-o", "LogLevel=ERROR",
+		sshAlias,
+		"true",
+	)
+	cmd.WaitDelay = sshAvailabilityWaitDelay
+	out, err := cmd.CombinedOutput()
+	return string(out), breverrors.WrapAndTrace(err)
+}
+
 func sshAliasUnresolved(stdErr string) bool {
 	return strings.Contains(stdErr, "Could not resolve hostname")
+}
+
+type BrevKeyStore interface {
+	GetPrivateKeyPath() (string, error)
+}
+
+type SSHTarget struct {
+	User           string
+	Hostname       string
+	Port           string
+	ProxyCommand   string
+	FromBrevConfig bool
+}
+
+func (t SSHTarget) String() string {
+	target := t.Hostname
+	if t.User != "" {
+		target = t.User + "@" + target
+	}
+	if t.Port != "" {
+		target += ":" + t.Port
+	}
+	if t.ProxyCommand != "" && t.ProxyCommand != "none" {
+		target += " via " + t.ProxyCommand
+	}
+	return target
+}
+
+func ResolveSSHTarget(keyStore BrevKeyStore, sshAlias string) (SSHTarget, error) {
+	return resolveSSHTarget(context.Background(), keyStore, sshAlias)
+}
+
+func RequireBrevSSHTarget(keyStore BrevKeyStore, sshAlias string) (SSHTarget, error) {
+	target, err := ResolveSSHTarget(keyStore, sshAlias)
+	if err != nil {
+		return SSHTarget{}, err
+	}
+	if !target.FromBrevConfig {
+		return SSHTarget{}, breverrors.NewValidationError(fmt.Sprintf(
+			"no Brev SSH config entry for %s, so not connecting: ssh would look %s up as a hostname and could reach a different machine\nrun 'brev refresh' and try again, or check the instance with: brev ls",
+			sshAlias, sshAlias))
+	}
+	return target, nil
+}
+
+func resolveSSHTarget(ctx context.Context, keyStore BrevKeyStore, sshAlias string) (SSHTarget, error) {
+	privateKeyPath, err := keyStore.GetPrivateKeyPath()
+	if err != nil {
+		return SSHTarget{}, breverrors.WrapAndTrace(err)
+	}
+	brevKeyDir := filepath.Dir(privateKeyPath) + string(filepath.Separator)
+
+	cmd := exec.CommandContext(ctx, "ssh", "-G", sshAlias) //nolint:gosec // alias is the same internal SSH target passed to ssh
+	cmd.WaitDelay = sshAvailabilityWaitDelay
+	output, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
+			return SSHTarget{}, errors.New(strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return SSHTarget{}, breverrors.WrapAndTrace(err)
+	}
+
+	var target SSHTarget
+	scanner := bufio.NewScanner(bytes.NewReader(output))
+	for scanner.Scan() {
+		key, value, found := strings.Cut(scanner.Text(), " ")
+		if !found {
+			continue
+		}
+		switch key {
+		case "user":
+			target.User = value
+		case "hostname":
+			target.Hostname = value
+		case "port":
+			target.Port = value
+		case "proxycommand":
+			target.ProxyCommand = value
+		case "identityfile":
+			if strings.HasPrefix(filepath.Clean(value), brevKeyDir) {
+				target.FromBrevConfig = true
+			}
+		}
+	}
+	return target, nil
 }

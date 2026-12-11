@@ -1,7 +1,6 @@
 package shell
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
@@ -102,12 +101,10 @@ func runShellCommand(t *terminal.Terminal, sstore ShellStore, workspaceNameOrID 
 	}
 	sshName := string(localIdentifier)
 
-	printResolvedSSHTarget(sshName)
-	if sshErr := runSSHWithOptions(sshName, host, false); sshErr == nil {
+	if connectWithExistingConfig(sstore, sshName, host) {
 		trackShellAnalytics(sstore, workspace)
 		return nil
 	}
-	_, _ = fmt.Fprintln(os.Stderr, "\nConnection failed, refreshing SSH config and retrying...")
 
 	writeTargetConfig := func() error {
 		return refresh.RunRefreshWorkspace(sstore, *workspace)
@@ -115,10 +112,14 @@ func runShellCommand(t *terminal.Terminal, sstore ShellStore, workspaceNameOrID 
 	if err := writeTargetConfig(); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	printResolvedSSHTarget(sshName)
-	if err := util.WaitForSSHToBeAvailable(sshName, s, writeTargetConfig); err != nil {
+	if err := util.WaitForSSHToBeAvailable(sstore, sshName, s, writeTargetConfig); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
+	sshTarget, err := util.RequireBrevSSHTarget(sstore, sshName)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	printResolvedSSHTarget(sshTarget)
 	if err := runSSH(sshName, host); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
@@ -239,19 +240,34 @@ func shellIntoExternalNode(sstore ShellStore, node *nodev1.ExternalNode) error {
 	}
 
 	alias := info.SSHAlias()
-	printResolvedSSHTarget(alias)
-	err = runSSHWithOptions(alias, true, false)
-	if err == nil {
+	if connectWithExistingConfig(sstore, alias, true) {
 		return nil
 	}
 
-	_, _ = fmt.Fprintln(os.Stderr, "\nConnection failed, refreshing SSH config and retrying...")
 	refreshRes := refresh.RunRefreshAsync(sstore)
 	if err := refreshRes.Await(); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	printResolvedSSHTarget(alias)
+	sshTarget, err := util.RequireBrevSSHTarget(sstore, alias)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	printResolvedSSHTarget(sshTarget)
 	return runSSHWithOptions(alias, true, false)
+}
+
+func connectWithExistingConfig(sstore ShellStore, sshAlias string, host bool) bool {
+	sshTarget, err := util.ResolveSSHTarget(sstore, sshAlias)
+	if err != nil || !sshTarget.FromBrevConfig {
+		_, _ = fmt.Fprintf(os.Stderr, "Refreshing SSH config for %s...\n", sshAlias)
+		return false
+	}
+	printResolvedSSHTarget(sshTarget)
+	if err := runSSHWithOptions(sshAlias, host, false); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "\nConnection failed, refreshing SSH config and retrying...")
+		return false
+	}
+	return true
 }
 
 func runSSH(sshAlias string, host bool) error {
@@ -296,46 +312,6 @@ func runSSHWithOptions(sshAlias string, host bool, printFailureAdvice bool) erro
 	return nil
 }
 
-func printResolvedSSHTarget(sshAlias string) {
-	output, err := exec.Command("ssh", "-G", sshAlias).Output() //nolint:gosec // alias is the same internal SSH target passed to ssh
-	if err != nil {
-		_, _ = fmt.Fprintln(os.Stderr, "Resolved SSH target: unavailable:", err)
-		return
-	}
-
-	var user, hostname, port, proxyCommand string
-	scanner := bufio.NewScanner(bytes.NewReader(output))
-	for scanner.Scan() {
-		key, value, found := strings.Cut(scanner.Text(), " ")
-		if !found {
-			continue
-		}
-		switch key {
-		case "user":
-			user = value
-		case "hostname":
-			hostname = value
-		case "port":
-			port = value
-		case "proxycommand":
-			proxyCommand = value
-		}
-	}
-
-	if hostname == "" {
-		_, _ = fmt.Fprintln(os.Stderr, "Resolved SSH target: unavailable")
-		return
-	}
-
-	target := hostname
-	if user != "" {
-		target = user + "@" + target
-	}
-	if port != "" {
-		target += ":" + port
-	}
-	if proxyCommand != "" && proxyCommand != "none" {
-		target += " via " + proxyCommand
-	}
+func printResolvedSSHTarget(target util.SSHTarget) {
 	_, _ = fmt.Fprintln(os.Stderr, "Resolved SSH target:", target)
 }

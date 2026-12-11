@@ -381,7 +381,7 @@ func openExternalNode(t *terminal.Terminal, tstore OpenStore, node *nodev1.Exter
 	s := t.NewSpinner()
 	s.Start()
 	s.Suffix = "  checking if your node is ready..."
-	err = waitForSSHToBeAvailable(t, s, alias)
+	err = waitForSSHToBeAvailable(t, s, tstore, alias)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
@@ -606,7 +606,7 @@ func openEditorWithSSH(
 	s := t.NewSpinner()
 	s.Start()
 	s.Suffix = "  checking if your instance is ready..."
-	err = waitForSSHToBeAvailable(t, s, sshAlias)
+	err = waitForSSHToBeAvailable(t, s, tstore, sshAlias)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
@@ -625,7 +625,10 @@ func openEditorWithSSH(
 	return validateRemoteWorkspace(t, tstore, editorType, err)
 }
 
-func waitForSSHToBeAvailable(t *terminal.Terminal, s *spinner.Spinner, sshAlias string) error {
+func waitForSSHToBeAvailable(t *terminal.Terminal, s *spinner.Spinner, keyStore util.BrevKeyStore, sshAlias string) error {
+	if _, err := util.RequireBrevSSHTarget(keyStore, sshAlias); err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
 	counter := 0
 	for {
 		cmd := exec.Command("ssh", "-o", "ConnectTimeout=3", sshAlias, "echo", " ")
