@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/brevdev/brev-cli/pkg/auth"
+	"github.com/brevdev/brev-cli/pkg/brevhttp"
 	"github.com/brevdev/brev-cli/pkg/cmd/version"
 	"github.com/brevdev/brev-cli/pkg/config"
 	"github.com/brevdev/brev-cli/pkg/entity"
@@ -49,6 +50,8 @@ func NewNoAuthHTTPClient(brevAPIURL string) *NoAuthHTTPClient {
 func NewRestyClient(brevAPIURL string) *resty.Client {
 	restyClient := resty.New()
 	restyClient.SetBaseURL(brevAPIURL)
+	brevhttp.SetCLIIdentityHeaders(restyClient.Header)
+	restyClient.GetClient().CheckRedirect = brevhttp.CheckRedirect
 	for _, param := range cliAttributionParams {
 		restyClient.SetQueryParam(param[0], param[1])
 	}
@@ -58,7 +61,7 @@ func NewRestyClient(brevAPIURL string) *resty.Client {
 // cliAttributionParams are the query parameters every Brev API request carries
 // so backend traffic can be attributed to a CLI build
 var cliAttributionParams = [][2]string{
-	{"utm_source", "cli"},
+	{"utm_source", brevhttp.CLIClientName},
 	{"cli_version", version.Version},
 	{"os", runtime.GOOS},
 }
@@ -83,7 +86,7 @@ func AddCLIAttributionParams(req *http.Request) {
 	req.URL.RawQuery = query
 }
 
-// attributionTransport adds the CLI attribution params to requests that need no
+// attributionTransport adds CLI identity and attribution to requests that need no
 // authentication (for example the public instance-type API).
 type attributionTransport struct {
 	base http.RoundTripper
@@ -91,6 +94,7 @@ type attributionTransport struct {
 
 func (t attributionTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
+	brevhttp.SetCLIIdentityHeaders(req.Header)
 	AddCLIAttributionParams(req)
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
