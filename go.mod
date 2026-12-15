@@ -1,6 +1,6 @@
 module github.com/brevdev/brev-cli
 
-go 1.26.11
+go 1.26.12
 
 require (
 	buf.build/gen/go/brevdev/devplane/connectrpc/go v1.21.0-20261002013339-6f4f902cdf2d.1
