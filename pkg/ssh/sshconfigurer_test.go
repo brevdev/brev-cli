@@ -1282,3 +1282,238 @@ func TestUpdate_WritesWSLConfigWhenCertNotRequired(t *testing.T) {
 		t.Error("WriteBrevSSHConfigWSL should be called when certs are not required")
 	}
 }
+
+const existingBrevSSHConfigForUpsert = `# included in /home/user/.ssh/config
+Host alpha
+  IdentityFile "/k"
+  User ubuntu
+  HostName a.example.com
+  Port 2201
+Host alpha-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName a-host.example.com
+  Port 2202
+Match host beta exec "mint beta"
+  IdentityFile "/c"
+  User ubuntu
+  HostName b.example.com
+  Port 2203
+Host beta-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName b-host.example.com
+  Port 2204
+Host gamma
+  IdentityFile "/k"
+  User ubuntu
+  HostName g.example.com
+  Port 2205
+Host gamma-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName g-host.example.com
+  Port 2206
+`
+
+func TestUpsertSSHEntry_ReplacesOneWorkspaceKeepsOthers(t *testing.T) {
+	newBeta := `Host beta
+  IdentityFile "/k"
+  User ubuntu
+  HostName b-new.example.com
+  Port 9999
+Host beta-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName b-host-new.example.com
+  Port 9998
+`
+	got := upsertSSHEntry(existingBrevSSHConfigForUpsert, newBeta, []string{"beta", "beta-host"})
+
+	if !strings.HasPrefix(got, "# included in") {
+		t.Errorf("header should be kept:\n%s", got)
+	}
+	for _, keep := range []string{"Host alpha\n", "Host alpha-host\n", "Host gamma\n", "Host gamma-host\n"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("expected %q kept:\n%s", keep, got)
+		}
+	}
+	for _, keep := range []string{"a.example.com", "a-host.example.com", "g.example.com", "g-host.example.com"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("expected other workspace endpoint %q kept:\n%s", keep, got)
+		}
+	}
+
+	if strings.Contains(got, "Match host beta exec") {
+		t.Errorf("old cert Match block for beta should be replaced:\n%s", got)
+	}
+	if strings.Contains(got, "b.example.com") || strings.Contains(got, "b-host.example.com") {
+		t.Errorf("old beta endpoints should be removed:\n%s", got)
+	}
+
+	if !strings.Contains(got, "b-new.example.com") || !strings.Contains(got, "b-host-new.example.com") {
+		t.Errorf("new beta endpoints should be present:\n%s", got)
+	}
+	if n := strings.Count(got, "Host beta\n"); n != 1 {
+		t.Errorf("expected exactly 1 'Host beta', got %d:\n%s", n, got)
+	}
+	if n := strings.Count(got, "Host beta-host\n"); n != 1 {
+		t.Errorf("expected exactly 1 'Host beta-host', got %d:\n%s", n, got)
+	}
+}
+
+func TestUpsertSSHEntry_AppendsNewAlias(t *testing.T) {
+	entry := `Host delta
+  IdentityFile "/k"
+  User ubuntu
+  HostName d.example.com
+  Port 3001
+Host delta-host
+  IdentityFile "/k"
+  User ubuntu
+  HostName d-host.example.com
+  Port 3002
+`
+	got := upsertSSHEntry(existingBrevSSHConfigForUpsert, entry, []string{"delta", "delta-host"})
+
+	for _, keep := range []string{"Host alpha\n", "Match host beta exec", "Host gamma\n"} {
+		if !strings.Contains(got, keep) {
+			t.Errorf("expected existing block %q kept:\n%s", keep, got)
+		}
+	}
+	if !strings.Contains(got, "Host delta\n") || !strings.Contains(got, "Host delta-host\n") {
+		t.Errorf("new delta entry should be appended:\n%s", got)
+	}
+}
+
+func TestUpsertSSHEntry_RemovesWithoutReappendingWhenEntryEmpty(t *testing.T) {
+	got := upsertSSHEntry(existingBrevSSHConfigForUpsert, "", []string{"alpha"})
+	if strings.Contains(got, "Host alpha\n") {
+		t.Errorf("Host alpha block should be removed:\n%s", got)
+	}
+	if !strings.Contains(got, "Host alpha-host\n") {
+		t.Errorf("Host alpha-host must remain when only 'alpha' is dropped:\n%s", got)
+	}
+}
+
+func TestSSHEntryAlias(t *testing.T) {
+	cases := map[string]string{
+		"Host alpha":                  "alpha",
+		"Host alpha-host":             "alpha-host",
+		`Match host beta exec "mint"`: "beta",
+		"  IdentityFile /k":           "",
+		"# included in /x":            "",
+	}
+	for line, want := range cases {
+		if isSSHEntryHeader(line) {
+			if got := sshEntryAlias(line); got != want {
+				t.Errorf("sshEntryAlias(%q) = %q, want %q", line, got, want)
+			}
+		} else if want != "" {
+			t.Errorf("isSSHEntryHeader(%q) = false, expected a header with alias %q", line, want)
+		}
+	}
+}
+
+type upsertRecordingStore struct {
+	DummySSHConfigurerV2Store
+	brevConfig string
+}
+
+func (s *upsertRecordingStore) GetFileAsString(_ string) (string, error) {
+	return s.brevConfig, nil
+}
+
+func (s *upsertRecordingStore) WriteBrevSSHConfig(config string) error {
+	s.brevConfig = config
+	return nil
+}
+
+func upsertTestWorkspace(name string, port int, certEligible bool) entity.Workspace {
+	w := entity.Workspace{
+		ID:              "env-" + name,
+		Name:            name,
+		SSHUser:         "ubuntu",
+		SSHHostname:     name + ".example.com",
+		SSHPort:         port,
+		HostSSHHostname: name + "-host.example.com",
+	}
+	if certEligible {
+		w.SSHCertEligible = true
+		w.PortID = "port-" + name
+	}
+	return w
+}
+
+func sshEntryHeaderCount(config string) int {
+	n := 0
+	for _, line := range strings.Split(config, "\n") {
+		if isSSHEntryHeader(line) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestUpsertWorkspace_RewritesOnlyTargetAcrossRetries(t *testing.T) {
+	orig := isSSHCertRequired
+	isSSHCertRequired = func() bool { return false }
+	t.Cleanup(func() { isSSHCertRequired = orig })
+
+	alpha := upsertTestWorkspace("alpha", 2201, true)
+	beta := upsertTestWorkspace("beta", 2202, true)
+	gamma := upsertTestWorkspace("gamma", 2203, false)
+	node := ExternalNodeSSHEntry{Alias: "lab-node", Hostname: "node.example.com", Port: 22, User: "ubuntu"}
+
+	store := &upsertRecordingStore{}
+	c := NewSSHConfigurerV2(store)
+	before, err := c.CreateNewSSHConfig([]entity.Workspace{alpha, beta, gamma}, []ExternalNodeSSHEntry{node})
+	if err != nil {
+		t.Fatalf("CreateNewSSHConfig: %v", err)
+	}
+	store.brevConfig = before
+
+	pkPath, err := store.GetPrivateKeyPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := func(w entity.Workspace) string {
+		entry, err := makeSSHConfigEntryV2(w, pkPath, "", true, false)
+		if err != nil {
+			t.Fatalf("makeSSHConfigEntryV2(%s): %v", w.Name, err)
+		}
+		return strings.TrimRight(entry, "\n")
+	}
+	nodeEntry, err := makeSSHConfigEntryForNode(node, pkPath, false, filepath.Dir(pkPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldBeta := block(beta)
+	beta.SSHHostname = "beta-moved.example.com"
+	beta.SSHPort = 2299
+	newBeta := block(beta)
+
+	var afterFirst string
+	for attempt := 1; attempt <= 3; attempt++ {
+		if err := c.UpsertWorkspace(beta); err != nil {
+			t.Fatalf("UpsertWorkspace attempt %d: %v", attempt, err)
+		}
+		if attempt == 1 {
+			afterFirst = store.brevConfig
+		}
+	}
+	got := store.brevConfig
+
+	assert.Equal(t, afterFirst, got, "retries must leave the file as the first upsert wrote it")
+	assert.True(t, strings.HasPrefix(got, "# included in "), "header must be kept")
+	for name, kept := range map[string]string{
+		"alpha":    block(alpha),
+		"gamma":    block(gamma),
+		"lab-node": strings.TrimRight(nodeEntry, "\n"),
+	} {
+		assert.Contains(t, got, kept, "%s entry must be kept unchanged", name)
+	}
+	assert.NotContains(t, got, oldBeta)
+	assert.Equal(t, 1, strings.Count(got, newBeta), "the new beta entry must appear exactly once")
+	assert.Equal(t, sshEntryHeaderCount(before), sshEntryHeaderCount(got), "no entry may be lost or duplicated")
+}

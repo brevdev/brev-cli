@@ -96,6 +96,39 @@ func RunRefresh(store RefreshStore) error {
 	return nil
 }
 
+func RunRefreshWorkspace(store RefreshStore, workspace entity.Workspace) error {
+	cl := GetCloudflare(store)
+	err := cl.DownloadCloudflaredBinaryIfItDNE()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+
+	keys, err := store.GetCurrentUserKeys()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	err = store.WritePrivateKey(keys.PrivateKey)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	privateKeyPath, err := store.GetPrivateKeyPath()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	err = store.Chmod(privateKeyPath, 0o600)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+
+	resolved := resolveSingleWorkspaceSSH(store, workspace)
+
+	err = ssh.NewSSHConfigurerV2(store).UpsertWorkspace(resolved)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	return nil
+}
+
 type RefreshRes struct {
 	wg *sync.WaitGroup
 	er error
