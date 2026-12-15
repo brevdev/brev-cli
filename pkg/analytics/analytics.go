@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/brevdev/brev-cli/pkg/brevhttp"
 	"github.com/brevdev/brev-cli/pkg/config"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 )
@@ -36,8 +37,9 @@ func TrackEvent(data EventData) error {
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	brevhttp.SetCLIIdentityHeaders(req.Header)
 
-	client := &http.Client{}
+	client := &http.Client{CheckRedirect: brevhttp.CheckRedirect}
 	resp, err := client.Do(req)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)

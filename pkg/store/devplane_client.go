@@ -5,6 +5,7 @@ import (
 
 	devplanev1connect "buf.build/gen/go/brevdev/devplane/connectrpc/go/devplaneapi/v1/devplaneapiv1connect"
 
+	"github.com/brevdev/brev-cli/pkg/brevhttp"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 )
 
@@ -19,15 +20,21 @@ type DevPlaneClient struct {
 
 // NewAuthenticatedHTTPClient builds the HTTP client shared by every authenticated
 // dev-plane ConnectRPC service. It injects the bearer token from auth and the CLI
-// attribution params on each request.
+// identity and legacy attribution on each request.
 func NewAuthenticatedHTTPClient(auth Auth) *http.Client {
-	return &http.Client{Transport: &authenticatedTransport{provider: auth, base: http.DefaultTransport}}
+	return &http.Client{
+		Transport:     &authenticatedTransport{provider: auth, base: http.DefaultTransport},
+		CheckRedirect: brevhttp.CheckRedirect,
+	}
 }
 
 // NewPublicHTTPClient builds the HTTP client used by unauthenticated dev-plane
-// public routes; it only adds the CLI attribution params.
+// public routes. It adds CLI identity and legacy attribution.
 func NewPublicHTTPClient() *http.Client {
-	return &http.Client{Transport: attributionTransport{base: http.DefaultTransport}}
+	return &http.Client{
+		Transport:     attributionTransport{base: http.DefaultTransport},
+		CheckRedirect: brevhttp.CheckRedirect,
+	}
 }
 
 // NewDevPlaneClient builds an authenticated bundle over one shared HTTP client.
@@ -69,6 +76,7 @@ func (t *authenticatedTransport) RoundTrip(req *http.Request) (*http.Response, e
 	}
 	req = req.Clone(req.Context())
 	req.Header.Set("Authorization", "Bearer "+token)
+	brevhttp.SetCLIIdentityHeaders(req.Header)
 	AddCLIAttributionParams(req)
 	resp, err := t.base.RoundTrip(req)
 	if err != nil {
