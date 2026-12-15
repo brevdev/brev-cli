@@ -1,6 +1,6 @@
 module github.com/brevdev/brev-cli/tools
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/golangci/golangci-lint/v2 v2.0.2
