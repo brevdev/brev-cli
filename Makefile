@@ -114,11 +114,6 @@ test: ## go test with race detector and code covarage
 	go test -race -covermode=atomic -coverprofile=coverage.out ./pkg/...
 	go tool cover -html=coverage.out -o coverage.html
 
-.PHONY: test-e2e
-test-e2e: ## go test with race detector and code covarage
-	$(call print-target)
-	go test -timeout 90m -race -covermode=atomic -coverprofile=coverage.out ./e2etest/...
-
 .PHONY: mod-tidy
 mod-tidy: ## go mod tidy
 	$(call print-target)
@@ -334,13 +329,6 @@ review-mark-done:
 	git tag -a ${review_tag}
 	git push origin latest-review --force
 	git push origin ${review_tag}
-
-gen-e2e:
-	cat e2etest/setup/setup_test.go|  grep -Eo "Test_\w+" | xargs python bin/gen-e2e-actions.py
-
-## removed queued jobs from github actions
-remove-queued-jobs:
-	./bin/remove-queued-jobs.sh
 
 new-cmd:
 	mkdir -p pkg/cmd/${name}

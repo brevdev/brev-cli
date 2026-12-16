@@ -80,16 +80,43 @@ func NewCmdShell(t *terminal.Terminal, store ShellStore, noLoginStartStore Shell
 }
 
 func runShellCommand(t *terminal.Terminal, sstore ShellStore, workspaceNameOrID string, host bool) error {
+	return runShellCommandWithDependencies(sstore, workspaceNameOrID, host, defaultShellDependencies(t, sstore))
+}
+
+// shellDependencies keeps process execution and other side effects outside the
+// command's lookup, status validation, and retry decisions.
+type shellDependencies struct {
+	refreshWorkspace func(entity.Workspace) error
+	connect          func(alias string, host, printFailureAdvice bool) error
+	refresh          func() func() error
+	waitForSSH       func(alias string, refresh func() error) error
+	printTarget      func(alias string)
+	track            func(*entity.Workspace)
+}
+
+func defaultShellDependencies(t *terminal.Terminal, sstore ShellStore) shellDependencies {
+	return shellDependencies{
+		refreshWorkspace: func(workspace entity.Workspace) error { return refresh.RunRefreshWorkspace(sstore, workspace) },
+		connect:          runSSHWithOptions,
+		refresh:          func() func() error { return refresh.RunRefreshAsync(sstore).Await },
+		waitForSSH: func(alias string, refreshConfig func() error) error {
+			return util.WaitForSSHToBeAvailable(alias, t.NewSpinner(), refreshConfig)
+		},
+		printTarget: printResolvedSSHTarget,
+		track:       func(w *entity.Workspace) { trackShellAnalytics(sstore, w) },
+	}
+}
+
+func runShellCommandWithDependencies(sstore ShellStore, workspaceNameOrID string, host bool, deps shellDependencies) error {
 	if _, err := sstore.GetAccessToken(); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	s := t.NewSpinner()
 	workspace, node, err := resolveShellTarget(sstore, workspaceNameOrID)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 	if node != nil {
-		return shellIntoExternalNode(sstore, node)
+		return shellIntoExternalNodeWithDependencies(sstore, node, deps)
 	}
 
 	if err := util.RequireRunning(workspace); err != nil {
@@ -102,27 +129,27 @@ func runShellCommand(t *terminal.Terminal, sstore ShellStore, workspaceNameOrID 
 	}
 	sshName := string(localIdentifier)
 
-	printResolvedSSHTarget(sshName)
-	if sshErr := runSSHWithOptions(sshName, host, false); sshErr == nil {
-		trackShellAnalytics(sstore, workspace)
+	deps.printTarget(sshName)
+	if sshErr := deps.connect(sshName, host, false); sshErr == nil {
+		deps.track(workspace)
 		return nil
 	}
 	_, _ = fmt.Fprintln(os.Stderr, "\nConnection failed, refreshing SSH config and retrying...")
 
 	writeTargetConfig := func() error {
-		return refresh.RunRefreshWorkspace(sstore, *workspace)
+		return deps.refreshWorkspace(*workspace)
 	}
 	if err := writeTargetConfig(); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	printResolvedSSHTarget(sshName)
-	if err := util.WaitForSSHToBeAvailable(sshName, s, writeTargetConfig); err != nil {
+	deps.printTarget(sshName)
+	if err := deps.waitForSSH(sshName, writeTargetConfig); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	if err := runSSH(sshName, host); err != nil {
+	if err := deps.connect(sshName, host, true); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	trackShellAnalytics(sstore, workspace)
+	deps.track(workspace)
 
 	return nil
 }
@@ -232,30 +259,25 @@ func trackShellAnalytics(sstore ShellStore, workspace *entity.Workspace) {
 	_ = analytics.TrackEvent(data)
 }
 
-func shellIntoExternalNode(sstore ShellStore, node *nodev1.ExternalNode) error {
+func shellIntoExternalNodeWithDependencies(sstore ShellStore, node *nodev1.ExternalNode, deps shellDependencies) error {
 	info, err := util.ResolveExternalNodeSSH(sstore, node)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 
 	alias := info.SSHAlias()
-	printResolvedSSHTarget(alias)
-	err = runSSHWithOptions(alias, true, false)
+	deps.printTarget(alias)
+	err = deps.connect(alias, true, false)
 	if err == nil {
 		return nil
 	}
 
 	_, _ = fmt.Fprintln(os.Stderr, "\nConnection failed, refreshing SSH config and retrying...")
-	refreshRes := refresh.RunRefreshAsync(sstore)
-	if err := refreshRes.Await(); err != nil {
+	if err := deps.refresh()(); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	printResolvedSSHTarget(alias)
-	return runSSHWithOptions(alias, true, false)
-}
-
-func runSSH(sshAlias string, host bool) error {
-	return runSSHWithOptions(sshAlias, host, true)
+	deps.printTarget(alias)
+	return deps.connect(alias, true, false)
 }
 
 func runSSHWithOptions(sshAlias string, host bool, printFailureAdvice bool) error {
