@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/brevdev/brev-cli/pkg/auth"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/brevdev/brev-cli/pkg/terminal"
@@ -178,11 +180,13 @@ func localParameterValues(ctx context.Context, bindings []store.ParameterBinding
 	return values, nil
 }
 
+var excludedEnvironmentKeys = []string{auth.APIKeyEnvVar}
+
 func mergeEnvironment(base []string, overrides ...map[string]string) []string {
 	values := make(map[string]string, len(base))
 	for _, item := range base {
 		name, value, ok := strings.Cut(item, "=")
-		if ok {
+		if ok && !slices.Contains(excludedEnvironmentKeys, name) {
 			values[name] = value
 		}
 	}
