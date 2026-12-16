@@ -290,8 +290,6 @@ type Workspace struct {
 	HostSSHUser          string            `json:"hostSshUser"`
 	HostSSHHostname      string            `json:"hostSshHostname,omitempty"`
 	HostSSHProxyHostname string            `json:"hostSshProxyHostname"`
-	VerbBuildStatus      VerbBuildStatus   `json:"verbBuildStatus"`
-	VerbYaml             string            `json:"verbYaml"`
 	PortID               string            `json:"portId,omitempty"`
 	SSHCertEligible      bool              `json:"sshCertEligible,omitempty"`
 	HealthStatus         string            `json:"healthStatus"`
@@ -334,15 +332,6 @@ type CFApplication struct {
 	Policy                   Policy `json:"policy"`
 	HealthCheckID            string `json:"healthCheckID"`
 }
-type VerbBuildStatus string
-
-const (
-	Unset        VerbBuildStatus = ""
-	CreateFailed VerbBuildStatus = "CREATE_FAILED"
-	Pending      VerbBuildStatus = "PENDING"
-	Building     VerbBuildStatus = "BUILDING"
-	Completed    VerbBuildStatus = "COMPLETED"
-)
 
 func (w Workspace) GetStopTimeout() time.Duration {
 	return w.StopTimeout

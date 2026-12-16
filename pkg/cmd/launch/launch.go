@@ -359,8 +359,6 @@ func displayLaunchable(t *terminal.Terminal, info *store.LaunchableResponse) {
 
 func buildModeName(build store.LaunchableBuildRequest) string {
 	switch {
-	case build.VerbBuild != nil:
-		return "Verb"
 	case build.CustomContainer != nil:
 		return "Container"
 	case build.DockerCompose != nil:
