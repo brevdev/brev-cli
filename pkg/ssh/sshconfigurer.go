@@ -21,6 +21,7 @@ import (
 	"github.com/brevdev/brev-cli/pkg/sshcert"
 	"github.com/brevdev/brev-cli/pkg/tasks"
 	"github.com/hashicorp/go-multierror"
+	"golang.org/x/sys/unix"
 )
 
 // ExternalNodeSSHEntry holds pre-resolved SSH details for an external node.
@@ -243,9 +244,9 @@ func (s SSHConfigurerV2) Update(workspaces []entity.Workspace, nodes []ExternalN
 		return breverrors.WrapAndTrace(err)
 	}
 
-	err = s.store.WriteBrevSSHConfig(
-		newConfig,
-	)
+	err = s.withBrevSSHConfigLock(func() error {
+		return breverrors.WrapAndTrace(s.store.WriteBrevSSHConfig(newConfig))
+	})
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
@@ -354,15 +355,15 @@ func (s SSHConfigurerV2) UpsertWorkspace(workspace entity.Workspace) error {
 		return breverrors.WrapAndTrace(err)
 	}
 
-	existing, err := s.readBrevSSHConfig()
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-
 	alias := string(workspace.GetLocalIdentifier())
-	newConfig := upsertSSHEntry(existing, entry, []string{alias, fmt.Sprintf("%s-host", alias)})
-
-	err = s.store.WriteBrevSSHConfig(newConfig)
+	err = s.withBrevSSHConfigLock(func() error {
+		existing, err := s.readBrevSSHConfig()
+		if err != nil {
+			return breverrors.WrapAndTrace(err)
+		}
+		newConfig := upsertSSHEntry(existing, entry, []string{alias, fmt.Sprintf("%s-host", alias)})
+		return breverrors.WrapAndTrace(s.store.WriteBrevSSHConfig(newConfig))
+	})
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
@@ -390,6 +391,27 @@ func (s SSHConfigurerV2) readBrevSSHConfig() (string, error) {
 		return "", breverrors.WrapAndTrace(err)
 	}
 	return content, nil
+}
+
+func (s SSHConfigurerV2) withBrevSSHConfigLock(fn func() error) error {
+	path, err := s.store.GetBrevSSHConfigPath()
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	lockPath := brevSSHConfigLockPath(path)
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644) //nolint:gosec // fixed path under the brev dir
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	defer func() { _ = lockFile.Close() }()
+	if err := unix.Flock(int(lockFile.Fd()), unix.LOCK_EX); err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	defer func() { _ = unix.Flock(int(lockFile.Fd()), unix.LOCK_UN) }()
+	return fn()
 }
 
 func upsertSSHEntry(existing, entry string, aliases []string) string {
@@ -553,6 +575,8 @@ func tmplAndValToString(tmpl *template.Template, val interface{}) (string, error
 }
 
 var isSSHCertRequired = analytics.IsSSHCertRequired
+
+var brevSSHConfigLockPath = func(configPath string) string { return configPath + ".lock" }
 
 func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) { //nolint:funlen,gocyclo // ok
 	alias := string(workspace.GetLocalIdentifier())

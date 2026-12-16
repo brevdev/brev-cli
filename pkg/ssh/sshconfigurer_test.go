@@ -8,10 +8,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"text/template"
+	"time"
 
 	"github.com/brevdev/brev-cli/pkg/entity"
+	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/afero"
@@ -843,6 +846,14 @@ func TestCreateNewSSHConfig_WorkspacesAndNodes(t *testing.T) {
 	}
 }
 
+func useTempBrevSSHConfigLock(t *testing.T) {
+	t.Helper()
+	orig := brevSSHConfigLockPath
+	lockPath := filepath.Join(t.TempDir(), "ssh_config.lock")
+	brevSSHConfigLockPath = func(string) string { return lockPath }
+	t.Cleanup(func() { brevSSHConfigLockPath = orig })
+}
+
 func makeMockFS() SSHConfigurerV2Store {
 	bs := store.NewBasicStore().WithEnvGetter(
 		func(s string) string {
@@ -885,6 +896,7 @@ func TestSSHConfigurerV2_Update(t *testing.T) { //nolint  // this is a test
 	orig := isSSHCertRequired
 	isSSHCertRequired = func() bool { return false }
 	t.Cleanup(func() { isSSHCertRequired = orig })
+	useTempBrevSSHConfigLock(t)
 
 	type fields struct {
 		store        SSHConfigurerV2Store
@@ -1257,6 +1269,7 @@ func TestUpdate_SkipsWSLConfigWhenCertRequired(t *testing.T) {
 	orig := isSSHCertRequired
 	isSSHCertRequired = func() bool { return true }
 	t.Cleanup(func() { isSSHCertRequired = orig })
+	useTempBrevSSHConfigLock(t)
 
 	store := &recordingWSLStore{}
 	s := SSHConfigurerV2{store: store}
@@ -1272,6 +1285,7 @@ func TestUpdate_WritesWSLConfigWhenCertNotRequired(t *testing.T) {
 	orig := isSSHCertRequired
 	isSSHCertRequired = func() bool { return false }
 	t.Cleanup(func() { isSSHCertRequired = orig })
+	useTempBrevSSHConfigLock(t)
 
 	store := &recordingWSLStore{}
 	s := SSHConfigurerV2{store: store}
@@ -1459,6 +1473,7 @@ func TestUpsertWorkspace_RewritesOnlyTargetAcrossRetries(t *testing.T) {
 	orig := isSSHCertRequired
 	isSSHCertRequired = func() bool { return false }
 	t.Cleanup(func() { isSSHCertRequired = orig })
+	useTempBrevSSHConfigLock(t)
 
 	alpha := upsertTestWorkspace("alpha", 2201, true)
 	beta := upsertTestWorkspace("beta", 2202, true)
@@ -1516,4 +1531,63 @@ func TestUpsertWorkspace_RewritesOnlyTargetAcrossRetries(t *testing.T) {
 	assert.NotContains(t, got, oldBeta)
 	assert.Equal(t, 1, strings.Count(got, newBeta), "the new beta entry must appear exactly once")
 	assert.Equal(t, sshEntryHeaderCount(before), sshEntryHeaderCount(got), "no entry may be lost or duplicated")
+}
+
+type slowReadStore struct {
+	*store.FileStore
+}
+
+func (s slowReadStore) GetFileAsString(path string) (string, error) {
+	content, err := s.FileStore.GetFileAsString(path)
+	time.Sleep(20 * time.Millisecond)
+	return content, breverrors.WrapAndTrace(err)
+}
+
+func TestUpsertWorkspace_ConcurrentUpsertsKeepEveryEntry(t *testing.T) {
+	orig := isSSHCertRequired
+	isSSHCertRequired = func() bool { return false }
+	t.Cleanup(func() { isSSHCertRequired = orig })
+
+	home := t.TempDir()
+	fileStore := store.NewBasicStore().
+		WithFileSystem(afero.NewOsFs()).
+		WithUserHomeDirGetter(func() (string, error) { return home, nil })
+	c := NewSSHConfigurerV2(slowReadStore{FileStore: fileStore})
+
+	workspaces := make([]entity.Workspace, 10)
+	for i := range workspaces {
+		workspaces[i] = upsertTestWorkspace(fmt.Sprintf("ws%d", i), 2200+i, false)
+	}
+
+	errs := make([]error, len(workspaces))
+	var wg sync.WaitGroup
+	for i, w := range workspaces {
+		wg.Go(func() { errs[i] = c.UpsertWorkspace(w) })
+	}
+	wg.Wait()
+
+	path, err := fileStore.GetBrevSSHConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := fileStore.GetFileAsString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkPath, err := fileStore.GetPrivateKeyPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloudflaredPath, err := fileStore.GetBrevCloudflaredBinaryPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, w := range workspaces {
+		assert.NoError(t, errs[i], "UpsertWorkspace(%s)", w.Name)
+		entry, err := makeSSHConfigEntryV2(w, pkPath, cloudflaredPath, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assert.Equal(t, 1, strings.Count(got, strings.TrimRight(entry, "\n")), "%s entry must be in ssh_config exactly once", w.Name)
+	}
 }
