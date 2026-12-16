@@ -12,7 +12,6 @@ import (
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/brevdev/brev-cli/pkg/uri"
 	resty "github.com/go-resty/resty/v2"
-	"github.com/google/uuid"
 	"github.com/spf13/afero"
 )
 
@@ -165,16 +164,11 @@ type LaunchableWorkspaceRequest struct {
 }
 
 type LaunchableBuildRequest struct {
-	VerbBuild       *VerbBuild       `json:"verbBuild,omitempty"`
 	VMBuild         *VMBuild         `json:"vmBuild,omitempty"`
 	CustomContainer *CustomContainer `json:"containerBuild,omitempty"`
 	DockerCompose   *DockerCompose   `json:"dockerCompose,omitempty"`
 	Ports           []LaunchablePort `json:"ports"`
 	Parameters      []Parameter      `json:"parameters,omitempty"`
-}
-
-type VerbBuild struct {
-	VerbYAML string `json:"verbYaml"`
 }
 
 type Parameter struct {
@@ -696,8 +690,6 @@ type SetupParamsV0 struct {
 
 	IDEConfigs IDEConfigs `json:"ideConfig"`
 
-	VerbYaml string `json:"verbYaml"`
-
 	DisableSetup bool `json:"disableSetup"`
 }
 
@@ -708,44 +700,6 @@ type (
 	}
 	IDEConfigs map[IDEName]IdeConfig
 )
-
-type BuildVerbReqBody struct {
-	VerbYaml       string `json:"verbYaml"`
-	IdempotencyKey string `json:"idempotencyKey"`
-}
-
-type BuildVerbRes struct {
-	LogFilePath string `json:"logFilePath"`
-}
-
-var (
-	buildVerbPathPattern = "api/workspaces/%s/buildverb"
-	buildVerbSetupPath   = fmt.Sprintf(buildVerbPathPattern, fmt.Sprintf("{%s}", workspaceIDParamName))
-)
-
-// Builds verb container after the workspace is created
-func (s AuthHTTPStore) BuildVerbContainer(workspaceID string, verbYaml string) (*BuildVerbRes, error) {
-	var result BuildVerbRes
-
-	idempotencyKey := uuid.New().String()
-
-	res, err := s.authHTTPClient.restyClient.R().
-		SetHeader("Content-Type", "application/json").
-		SetPathParam(workspaceIDParamName, workspaceID).
-		SetBody(BuildVerbReqBody{
-			VerbYaml:       verbYaml,
-			IdempotencyKey: idempotencyKey,
-		}).
-		SetResult(&result).
-		Post(buildVerbSetupPath)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	if res.IsError() {
-		return nil, NewHTTPResponseError(res)
-	}
-	return &result, nil
-}
 
 func (f FileStore) GetSetupParams() (*SetupParamsV0, error) {
 	file, err := f.fs.Open("/etc/meta/setup_v0.json")

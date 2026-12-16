@@ -290,10 +290,9 @@ type Workspace struct {
 	HostSSHUser          string            `json:"hostSshUser"`
 	HostSSHHostname      string            `json:"hostSshHostname,omitempty"`
 	HostSSHProxyHostname string            `json:"hostSshProxyHostname"`
-	VerbBuildStatus      VerbBuildStatus   `json:"verbBuildStatus"`
-	VerbYaml             string            `json:"verbYaml"`
 	PortID               string            `json:"portId,omitempty"`
 	SSHCertEligible      bool              `json:"sshCertEligible,omitempty"`
+	BuildStatus          BuildStatus       `json:"-"` // Derived from dev-plane tasks.
 	HealthStatus         string            `json:"healthStatus"`
 	IsStoppable          bool              `json:"isStoppable"` // used for autopstop only
 	StatusMessage        string            `json:"statusMessage"`
@@ -334,14 +333,15 @@ type CFApplication struct {
 	Policy                   Policy `json:"policy"`
 	HealthCheckID            string `json:"healthCheckID"`
 }
-type VerbBuildStatus string
+
+// BuildStatus is the result of a dev-plane environment build task.
+type BuildStatus string
 
 const (
-	Unset        VerbBuildStatus = ""
-	CreateFailed VerbBuildStatus = "CREATE_FAILED"
-	Pending      VerbBuildStatus = "PENDING"
-	Building     VerbBuildStatus = "BUILDING"
-	Completed    VerbBuildStatus = "COMPLETED"
+	BuildStatusPending      BuildStatus = "PENDING"
+	BuildStatusBuilding     BuildStatus = "BUILDING"
+	BuildStatusCompleted    BuildStatus = "COMPLETED"
+	BuildStatusCreateFailed BuildStatus = "CREATE_FAILED"
 )
 
 func (w Workspace) GetStopTimeout() time.Duration {

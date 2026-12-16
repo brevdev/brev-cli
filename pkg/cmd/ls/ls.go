@@ -151,10 +151,12 @@ func applyStatuses(workspaces []entity.Workspace, environments []*devplanev1.Env
 		byID[env.GetEnvironmentId()] = env
 	}
 	for i := range workspaces {
+		workspaces[i].BuildStatus = ""
 		env, ok := byID[workspaces[i].ID]
 		if !ok {
 			continue
 		}
+		workspaces[i].BuildStatus = environment.BuildStatusFromTasks(env.GetTasks())
 		if display := environment.Display(env); display != "" {
 			workspaces[i].Status = display
 		}
@@ -560,7 +562,7 @@ func (ls Ls) outputWorkspacesJSON(workspaces []entity.Workspace, gpuLookup map[s
 			Name:         w.Name,
 			ID:           w.ID,
 			Status:       getWorkspaceDisplayStatus(w),
-			BuildStatus:  string(w.VerbBuildStatus),
+			BuildStatus:  string(w.BuildStatus),
 			ShellStatus:  getShellDisplayStatus(w),
 			HealthStatus: w.HealthStatus,
 			InstanceType: instanceType,
@@ -613,7 +615,7 @@ func displayWorkspacesTable(t *terminal.Terminal, workspaces []entity.Workspace,
 		status := getWorkspaceDisplayStatus(w)
 		instanceString := cmdutil.GetInstanceString(w)
 		gpu := getGPUForInstance(w, gpuLookup)
-		workspaceRow := []table.Row{{w.Name, getStatusColoredText(t, status), getStatusColoredText(t, string(w.VerbBuildStatus)), getStatusColoredText(t, getShellDisplayStatus(w)), w.ID, instanceString, gpu}}
+		workspaceRow := []table.Row{{w.Name, getStatusColoredText(t, status), getStatusColoredText(t, string(w.BuildStatus)), getStatusColoredText(t, getShellDisplayStatus(w)), w.ID, instanceString, gpu}}
 		ta.AppendRows(workspaceRow)
 	}
 	ta.Render()
@@ -621,7 +623,7 @@ func displayWorkspacesTable(t *terminal.Terminal, workspaces []entity.Workspace,
 
 func getShellDisplayStatus(w entity.Workspace) string {
 	status := entity.NotReady
-	if w.Status == entity.Running && w.VerbBuildStatus == entity.Completed {
+	if w.Status == entity.Running {
 		status = entity.Ready
 	}
 	return status
@@ -650,7 +652,7 @@ func displayWorkspacesTablePlain(workspaces []entity.Workspace, gpuLookup map[st
 		status := getWorkspaceDisplayStatus(w)
 		instanceString := cmdutil.GetInstanceString(w)
 		gpu := getGPUForInstance(w, gpuLookup)
-		workspaceRow := []table.Row{{w.Name, status, string(w.VerbBuildStatus), getShellDisplayStatus(w), w.ID, instanceString, gpu}}
+		workspaceRow := []table.Row{{w.Name, status, string(w.BuildStatus), getShellDisplayStatus(w), w.ID, instanceString, gpu}}
 		ta.AppendRows(workspaceRow)
 	}
 	ta.Render()
@@ -692,11 +694,11 @@ func displayOrgTable(t *terminal.Terminal, orgs []entity.Organization, currentOr
 
 func getStatusColoredText(t *terminal.Terminal, status string) string {
 	switch status {
-	case entity.Running, entity.Ready, string(entity.Completed):
+	case entity.Running, entity.Ready, string(entity.BuildStatusCompleted):
 		return t.Green(status)
-	case entity.Starting, entity.Deploying, entity.Stopping, string(entity.Building), string(entity.Pending):
+	case entity.Starting, entity.Deploying, entity.Stopping, string(entity.BuildStatusBuilding), string(entity.BuildStatusPending):
 		return t.Yellow(status)
-	case entity.Failure, entity.Deleting, entity.Unhealthy, string(entity.CreateFailed):
+	case entity.Failure, entity.Deleting, entity.Unhealthy, string(entity.BuildStatusCreateFailed):
 		return t.Red(status)
 	default:
 		return status

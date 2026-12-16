@@ -624,7 +624,7 @@ Host testName2-host
 					Status:               entity.Running,
 					Password:             "sdfal",
 					GitRepo:              "gitrepo",
-					SSHProxyHostname:     "test-verb-proxy.com",
+					SSHProxyHostname:     "test-ssh-proxy.com",
 					HostSSHProxyHostname: "test-host-proxy.com",
 					SSHUser:              "ubuntu",
 				},
@@ -635,7 +635,7 @@ Host testName2-host
 			want: `Host testName2
   IdentityFile "/my/priv/key.pem"
   User ubuntu
-  ProxyCommand /Users/tmontfort/.brev/cloudflared access ssh --hostname test-verb-proxy.com
+  ProxyCommand /Users/tmontfort/.brev/cloudflared access ssh --hostname test-ssh-proxy.com
   ServerAliveInterval 30
   UserKnownHostsFile /dev/null
   IdentitiesOnly yes

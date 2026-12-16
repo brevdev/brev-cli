@@ -65,7 +65,6 @@ const (
 	buildModeVM        localBuildMode = "VM"
 	buildModeContainer localBuildMode = "container"
 	buildModeCompose   localBuildMode = "Docker Compose"
-	buildModeVerb      localBuildMode = "Verb"
 )
 
 func defaultLaunchDeps(launchStore Store) launchDeps {
@@ -81,9 +80,6 @@ func runLocalLaunchable(ctx context.Context, args localLaunchArgs) error {
 	mode, err := detectBuildMode(args.info)
 	if err != nil {
 		return err
-	}
-	if mode == buildModeVerb {
-		return breverrors.NewValidationError("Verb launchables cannot yet run locally")
 	}
 	parameterValues, err := localParameterValues(ctx, args.bindings, args.deps.secrets)
 	if err != nil {
@@ -148,9 +144,6 @@ func detectBuildMode(info *store.LaunchableResponse) (localBuildMode, error) {
 	}
 	if info.BuildRequest.DockerCompose != nil {
 		modes = append(modes, buildModeCompose)
-	}
-	if info.BuildRequest.VerbBuild != nil {
-		modes = append(modes, buildModeVerb)
 	}
 	if len(modes) == 0 {
 		return "", breverrors.NewValidationError("launchable does not define a supported build mode")

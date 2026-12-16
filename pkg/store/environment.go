@@ -35,7 +35,7 @@ func (s *AuthHTTPStore) GetEnvironmentsByOrg(ctx context.Context, orgID string) 
 			PageParams:     &devplanev1.PageParams{PageSize: maxEnvironmentPageSize, PageToken: pageToken},
 			Options: &devplanev1.ListOrganizationComputeResourcesOptions{
 				Type:               devplanev1.ComputeResourceType_COMPUTE_RESOURCE_TYPE_ENVIRONMENT,
-				EnvironmentOptions: &devplanev1.ListEnvironmentAttachedDataOptions{Instance: true},
+				EnvironmentOptions: &devplanev1.ListEnvironmentAttachedDataOptions{Instance: true, Tasks: true},
 			},
 		}))
 		if err != nil {

@@ -286,7 +286,6 @@ func TestRunLs_DefaultJSON(t *testing.T) {
 			Name:            "dev-box",
 			Status:          entity.Running,
 			HealthStatus:    "HEALTHY",
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u1",
 			InstanceType:    "g5.xlarge",
 		},
@@ -374,7 +373,6 @@ func TestRunLs_InstancesJSON(t *testing.T) {
 			ID:              "ws1",
 			Name:            "my-instance",
 			Status:          entity.Running,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u1",
 		},
 	}
@@ -444,14 +442,12 @@ func TestRunLs_ShowAllTable(t *testing.T) {
 			ID:              "ws-mine",
 			Name:            "my-ws",
 			Status:          entity.Running,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u1",
 		},
 		{
 			ID:              "ws-other",
 			Name:            "other-ws",
 			Status:          entity.Running,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u2",
 		},
 	}
@@ -479,14 +475,12 @@ func TestRunLs_ShowAllJSON(t *testing.T) {
 			ID:              "ws-mine",
 			Name:            "my-ws",
 			Status:          entity.Running,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u1",
 		},
 		{
 			ID:              "ws-other",
 			Name:            "other-ws",
 			Status:          entity.Running,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u2",
 		},
 	}
@@ -555,7 +549,6 @@ func TestRunLs_WorkspaceGPULookup(t *testing.T) {
 			ID:              "ws1",
 			Name:            "gpu-box",
 			Status:          entity.Running,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u1",
 			InstanceType:    "g5.xlarge",
 		},
@@ -594,7 +587,6 @@ func TestRunLs_UnhealthyStatus(t *testing.T) {
 			Name:            "sick-box",
 			Status:          entity.Running,
 			HealthStatus:    entity.Unhealthy,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u1",
 		},
 	}
@@ -656,7 +648,6 @@ func TestOutputWorkspacesJSON_WithNodes(t *testing.T) {
 			ID:              "ws1",
 			Name:            "dev-box",
 			Status:          entity.Running,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u1",
 		},
 	}
@@ -716,7 +707,6 @@ func TestOutputWorkspacesJSON_NoNodes(t *testing.T) {
 			ID:              "ws1",
 			Name:            "dev-box",
 			Status:          entity.Running,
-			VerbBuildStatus: entity.Completed,
 			CreatedByUserID: "u1",
 		},
 	}
@@ -892,7 +882,7 @@ func TestRunLs_ShowAllJSON_WithNodes(t *testing.T) {
 	t.Run("matching org returns nodes", func(t *testing.T) {
 		s := newTestStore()
 		s.workspaces = []entity.Workspace{
-			{ID: "ws1", Name: "my-ws", Status: entity.Running, VerbBuildStatus: entity.Completed, CreatedByUserID: "u1"},
+			{ID: "ws1", Name: "my-ws", Status: entity.Running, CreatedByUserID: "u1"},
 		}
 		withFakeNodeAPI(t, func() {
 			out := captureStdout(t, func() {
@@ -918,7 +908,7 @@ func TestRunLs_ShowAllJSON_WithNodes(t *testing.T) {
 		s.org = &entity.Organization{ID: "other-org", Name: "other-org"}
 		s.orgs = []entity.Organization{*s.org}
 		s.workspaces = []entity.Workspace{
-			{ID: "ws1", Name: "my-ws", Status: entity.Running, VerbBuildStatus: entity.Completed, CreatedByUserID: "u1"},
+			{ID: "ws1", Name: "my-ws", Status: entity.Running, CreatedByUserID: "u1"},
 		}
 		withFakeNodeAPI(t, func() {
 			out := captureStdout(t, func() {
@@ -938,4 +928,34 @@ func TestRunLs_ShowAllJSON_WithNodes(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestBuildStatusFromEnvironmentTasksReachesOutput(t *testing.T) {
+	workspaces := []entity.Workspace{{ID: "env-build", Name: "building-box"}}
+	applyStatuses(workspaces, []*devplanev1.Environment{{
+		EnvironmentId: "env-build",
+		Status:        devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_BUILDING,
+		Tasks:         []*devplanev1.Task{{Name: "environment-build", Status: "running"}},
+	}})
+	out := captureStdout(t, func() {
+		err := NewLs(newTestStore(), terminal.New(), true).outputWorkspacesJSON(workspaces, nil, nil)
+		assert.NoError(t, err)
+	})
+	var result struct {
+		Workspaces []map[string]any `json:"workspaces"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	if assert.Len(t, result.Workspaces, 1) {
+		assert.Equal(t, "BUILDING", result.Workspaces[0]["build_status"])
+	}
+	for _, render := range []func(){
+		func() { displayWorkspacesTable(terminal.New(), workspaces, nil) },
+		func() { displayWorkspacesTablePlain(workspaces, nil) },
+	} {
+		out := captureStdout(t, render)
+		assert.Contains(t, out, "BUILD")
+		assert.Contains(t, out, "BUILDING")
+	}
 }
