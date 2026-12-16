@@ -28,26 +28,26 @@ func NewConstants() *ConstantsConfig {
 }
 
 func (c ConstantsConfig) GetBrevAPIURl() string {
-	return getEnvOrDefault(brevAPIURL, "https://brevapi.us-west-2-prod.control-plane.brev.dev")
+	return getEnvOrDefault(brevAPIURL, "https://bd.stg.brev.nvidia.com")
 }
 
 // GetBrevPublicAPIURL returns the base URL of dev-plane's public API server
 // (BREV_PUBLIC_API_URL). That server serves both the public HTTP routes (/v1/...)
 // and the ConnectRPC services the CLI calls (pkg/cmd/register, pkg/environment).
 func (c ConstantsConfig) GetBrevPublicAPIURL() string {
-	return getEnvOrDefault(brevPublicAPIURL, "https://api.brev.dev")
+	return getEnvOrDefault(brevPublicAPIURL, "https://api.stg.brev.nvidia.com")
 }
 
 func (c ConstantsConfig) GetBrevAuthURL() string {
-	return getEnvOrDefault(brevAuthURL, "https://api.ngc.nvidia.com")
+	return getEnvOrDefault(brevAuthURL, "https://api.stg.ngc.nvidia.com")
 }
 
 func (c ConstantsConfig) GetBrevAuthIssuerURL() string {
-	return getEnvOrDefault(brevAuthIssuerURL, "https://login.nvidia.com")
+	return getEnvOrDefault(brevAuthIssuerURL, "https://stg.login.nvidia.com")
 }
 
 func (c ConstantsConfig) GetConsoleURL() string {
-	return getEnvOrDefault(brevConsoleURL, "https://brev.nvidia.com/cli-login")
+	return getEnvOrDefault(brevConsoleURL, "https://stg.brev.nvidia.com/cli-login")
 }
 
 func (c ConstantsConfig) GetOllamaAPIURL() string {
