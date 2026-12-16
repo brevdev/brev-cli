@@ -25,9 +25,9 @@ jobs:
     if: "contains(github.event.head_commit.message, 'e2etest')"
     steps:
       - uses: actions/checkout@v2
-      - uses: actions/setup-go@v2
+      - uses: actions/setup-go@v5
         with:
-          go-version: '1.22.6'
+          go-version: '1.26.12'
           cache: true      
       - name: expire test cache
         run: go clean -testcache

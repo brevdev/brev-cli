@@ -1,4 +1,4 @@
-FROM golang:1.22.6
+FROM golang:1.26.12-bookworm
 
 # [Option] Install zsh
 ARG INSTALL_ZSH="true"
