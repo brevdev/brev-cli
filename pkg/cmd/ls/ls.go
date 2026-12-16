@@ -151,10 +151,12 @@ func applyStatuses(workspaces []entity.Workspace, environments []*devplanev1.Env
 		byID[env.GetEnvironmentId()] = env
 	}
 	for i := range workspaces {
+		workspaces[i].BuildStatus = ""
 		env, ok := byID[workspaces[i].ID]
 		if !ok {
 			continue
 		}
+		workspaces[i].BuildStatus = environment.BuildStatusFromTasks(env.GetTasks())
 		if display := environment.Display(env); display != "" {
 			workspaces[i].Status = display
 		}
@@ -503,6 +505,7 @@ type WorkspaceInfo struct {
 	Name         string `json:"name"`
 	ID           string `json:"id"`
 	Status       string `json:"status"`
+	BuildStatus  string `json:"build_status"`
 	ShellStatus  string `json:"shell_status"`
 	HealthStatus string `json:"health_status"`
 	InstanceType string `json:"instance_type"`
@@ -559,6 +562,7 @@ func (ls Ls) outputWorkspacesJSON(workspaces []entity.Workspace, gpuLookup map[s
 			Name:         w.Name,
 			ID:           w.ID,
 			Status:       getWorkspaceDisplayStatus(w),
+			BuildStatus:  string(w.BuildStatus),
 			ShellStatus:  getShellDisplayStatus(w),
 			HealthStatus: w.HealthStatus,
 			InstanceType: instanceType,
@@ -605,13 +609,13 @@ func displayWorkspacesTable(t *terminal.Terminal, workspaces []entity.Workspace,
 	ta := table.NewWriter()
 	ta.SetOutputMirror(os.Stdout)
 	ta.Style().Options = getBrevTableOptions()
-	header := table.Row{"Name", "Status", "Shell", "ID", "Machine", "GPU"}
+	header := table.Row{"Name", "Status", "Build", "Shell", "ID", "Machine", "GPU"}
 	ta.AppendHeader(header)
 	for _, w := range workspaces {
 		status := getWorkspaceDisplayStatus(w)
 		instanceString := cmdutil.GetInstanceString(w)
 		gpu := getGPUForInstance(w, gpuLookup)
-		workspaceRow := []table.Row{{w.Name, getStatusColoredText(t, status), getStatusColoredText(t, getShellDisplayStatus(w)), w.ID, instanceString, gpu}}
+		workspaceRow := []table.Row{{w.Name, getStatusColoredText(t, status), getStatusColoredText(t, string(w.BuildStatus)), getStatusColoredText(t, getShellDisplayStatus(w)), w.ID, instanceString, gpu}}
 		ta.AppendRows(workspaceRow)
 	}
 	ta.Render()
@@ -642,13 +646,13 @@ func displayWorkspacesTablePlain(workspaces []entity.Workspace, gpuLookup map[st
 	ta := table.NewWriter()
 	ta.SetOutputMirror(os.Stdout)
 	ta.Style().Options = getBrevTableOptions()
-	header := table.Row{"NAME", "STATUS", "SHELL", "ID", "MACHINE", "GPU"}
+	header := table.Row{"NAME", "STATUS", "BUILD", "SHELL", "ID", "MACHINE", "GPU"}
 	ta.AppendHeader(header)
 	for _, w := range workspaces {
 		status := getWorkspaceDisplayStatus(w)
 		instanceString := cmdutil.GetInstanceString(w)
 		gpu := getGPUForInstance(w, gpuLookup)
-		workspaceRow := []table.Row{{w.Name, status, getShellDisplayStatus(w), w.ID, instanceString, gpu}}
+		workspaceRow := []table.Row{{w.Name, status, string(w.BuildStatus), getShellDisplayStatus(w), w.ID, instanceString, gpu}}
 		ta.AppendRows(workspaceRow)
 	}
 	ta.Render()
@@ -690,11 +694,11 @@ func displayOrgTable(t *terminal.Terminal, orgs []entity.Organization, currentOr
 
 func getStatusColoredText(t *terminal.Terminal, status string) string {
 	switch status {
-	case entity.Running, entity.Ready:
+	case entity.Running, entity.Ready, string(entity.BuildStatusCompleted):
 		return t.Green(status)
-	case entity.Starting, entity.Deploying, entity.Stopping:
+	case entity.Starting, entity.Deploying, entity.Stopping, string(entity.BuildStatusBuilding), string(entity.BuildStatusPending):
 		return t.Yellow(status)
-	case entity.Failure, entity.Deleting, entity.Unhealthy:
+	case entity.Failure, entity.Deleting, entity.Unhealthy, string(entity.BuildStatusCreateFailed):
 		return t.Red(status)
 	default:
 		return status

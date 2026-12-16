@@ -292,6 +292,7 @@ type Workspace struct {
 	HostSSHProxyHostname string            `json:"hostSshProxyHostname"`
 	PortID               string            `json:"portId,omitempty"`
 	SSHCertEligible      bool              `json:"sshCertEligible,omitempty"`
+	BuildStatus          BuildStatus       `json:"-"` // Derived from dev-plane tasks.
 	HealthStatus         string            `json:"healthStatus"`
 	IsStoppable          bool              `json:"isStoppable"` // used for autopstop only
 	StatusMessage        string            `json:"statusMessage"`
@@ -332,6 +333,16 @@ type CFApplication struct {
 	Policy                   Policy `json:"policy"`
 	HealthCheckID            string `json:"healthCheckID"`
 }
+
+// BuildStatus is the result of a dev-plane environment build task.
+type BuildStatus string
+
+const (
+	BuildStatusPending      BuildStatus = "PENDING"
+	BuildStatusBuilding     BuildStatus = "BUILDING"
+	BuildStatusCompleted    BuildStatus = "COMPLETED"
+	BuildStatusCreateFailed BuildStatus = "CREATE_FAILED"
+)
 
 func (w Workspace) GetStopTimeout() time.Duration {
 	return w.StopTimeout

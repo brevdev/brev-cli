@@ -929,3 +929,33 @@ func TestRunLs_ShowAllJSON_WithNodes(t *testing.T) {
 		})
 	})
 }
+
+func TestBuildStatusFromEnvironmentTasksReachesOutput(t *testing.T) {
+	workspaces := []entity.Workspace{{ID: "env-build", Name: "building-box"}}
+	applyStatuses(workspaces, []*devplanev1.Environment{{
+		EnvironmentId: "env-build",
+		Status:        devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_BUILDING,
+		Tasks:         []*devplanev1.Task{{Name: "environment-build", Status: "running"}},
+	}})
+	out := captureStdout(t, func() {
+		err := NewLs(newTestStore(), terminal.New(), true).outputWorkspacesJSON(workspaces, nil, nil)
+		assert.NoError(t, err)
+	})
+	var result struct {
+		Workspaces []map[string]any `json:"workspaces"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	if assert.Len(t, result.Workspaces, 1) {
+		assert.Equal(t, "BUILDING", result.Workspaces[0]["build_status"])
+	}
+	for _, render := range []func(){
+		func() { displayWorkspacesTable(terminal.New(), workspaces, nil) },
+		func() { displayWorkspacesTablePlain(workspaces, nil) },
+	} {
+		out := captureStdout(t, render)
+		assert.Contains(t, out, "BUILD")
+		assert.Contains(t, out, "BUILDING")
+	}
+}
