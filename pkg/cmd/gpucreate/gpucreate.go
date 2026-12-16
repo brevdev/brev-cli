@@ -511,7 +511,7 @@ func fetchAndDisplayLaunchable(gpuCreateStore GPUCreateStore, t *terminal.Termin
 	}
 
 	// Inline the script body; the launchable GET only returns its id.
-	if err := inlineLaunchableLifeCycleScript(gpuCreateStore, launchableID, info); err != nil {
+	if err := InlineLaunchableLifeCycleScript(gpuCreateStore, launchableID, info); err != nil {
 		return nil, err
 	}
 
@@ -607,7 +607,7 @@ func launchableParameterDetails(parameter store.Parameter) string {
 	return strings.Join(parts, " ")
 }
 
-func inlineLaunchableLifeCycleScript(gpuCreateStore GPUCreateStore, launchableID string, info *store.LaunchableResponse) error {
+func InlineLaunchableLifeCycleScript(gpuCreateStore GPUCreateStore, launchableID string, info *store.LaunchableResponse) error {
 	if info == nil || info.BuildRequest.VMBuild == nil {
 		return nil
 	}

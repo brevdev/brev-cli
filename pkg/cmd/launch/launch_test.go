@@ -427,16 +427,45 @@ func TestRemoteLaunchPassesManagedSecretBindingToCreate(t *testing.T) {
 	assert.Equal(t, bindings, launchStore.created[0].LaunchableConfig.ParameterBindings)
 }
 
-func TestRemoteLaunchDoesNotFetchStartupScript(t *testing.T) {
+func TestRemoteLaunchInlinesStartupScript(t *testing.T) {
+	launchStore := &fakeLaunchStore{
+		launchable: &store.LaunchableResponse{
+			Name: "remote-launch",
+			CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{
+				InstanceType: "gpu.test",
+				CloudCredID:  "cloud-cred-1",
+			},
+			BuildRequest: store.LaunchableBuildRequest{VMBuild: &store.VMBuild{
+				LifeCycleScriptAttr: &store.LifeCycleScriptAttr{ID: "script-1"},
+			}},
+		},
+		lifecycle: &store.LifeCycleScriptResponse{
+			Attrs: &store.LifeCycleScriptAttr{Script: "echo hello"},
+		},
+	}
+	cmd := newCmdLaunch(terminal.New(), launchStore, launchDeps{secrets: &fakeSecretResolver{}})
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"env-abc", "--detached"})
+
+	err := cmd.Execute()
+
+	require.NoError(t, err)
+	require.Len(t, launchStore.created, 1)
+	assert.Equal(t, [][2]string{{"env-abc", "script-1"}}, launchStore.lifecycleCalls)
+	require.NotNil(t, launchStore.created[0].VMBuild)
+	require.NotNil(t, launchStore.created[0].VMBuild.LifeCycleScriptAttr)
+	assert.Equal(t, "echo hello", launchStore.created[0].VMBuild.LifeCycleScriptAttr.Script)
+}
+
+func TestRemoteLaunchWithoutStartupScriptDoesNotFetch(t *testing.T) {
 	launchStore := &fakeLaunchStore{launchable: &store.LaunchableResponse{
 		Name: "remote-launch",
 		CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{
 			InstanceType: "gpu.test",
 			CloudCredID:  "cloud-cred-1",
 		},
-		BuildRequest: store.LaunchableBuildRequest{VMBuild: &store.VMBuild{
-			LifeCycleScriptAttr: &store.LifeCycleScriptAttr{ID: "script-1"},
-		}},
+		BuildRequest: store.LaunchableBuildRequest{VMBuild: &store.VMBuild{}},
 	}}
 	cmd := newCmdLaunch(terminal.New(), launchStore, launchDeps{secrets: &fakeSecretResolver{}})
 	cmd.SetOut(io.Discard)
