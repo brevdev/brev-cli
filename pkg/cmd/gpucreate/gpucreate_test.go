@@ -1373,7 +1373,7 @@ func TestInlineLaunchableLifeCycleScript(t *testing.T) {
 			},
 		}
 
-		err := inlineLaunchableLifeCycleScript(mockStore, "env-abc", info)
+		err := InlineLaunchableLifeCycleScript(mockStore, "env-abc", info)
 
 		assert.NoError(t, err)
 		assert.Equal(t, []string{"ls-abc"}, mockStore.FetchedLifeCycleScriptIDs)
@@ -1383,7 +1383,7 @@ func TestInlineLaunchableLifeCycleScript(t *testing.T) {
 	t.Run("skips fetch when info is nil", func(t *testing.T) {
 		mockStore := NewMockGPUCreateStore()
 
-		err := inlineLaunchableLifeCycleScript(mockStore, "env-abc", nil)
+		err := InlineLaunchableLifeCycleScript(mockStore, "env-abc", nil)
 
 		assert.NoError(t, err)
 		assert.Empty(t, mockStore.FetchedLifeCycleScriptIDs)
@@ -1397,7 +1397,7 @@ func TestInlineLaunchableLifeCycleScript(t *testing.T) {
 			},
 		}
 
-		err := inlineLaunchableLifeCycleScript(mockStore, "env-abc", info)
+		err := InlineLaunchableLifeCycleScript(mockStore, "env-abc", info)
 
 		assert.NoError(t, err)
 		assert.Empty(t, mockStore.FetchedLifeCycleScriptIDs)
@@ -1411,7 +1411,7 @@ func TestInlineLaunchableLifeCycleScript(t *testing.T) {
 			},
 		}
 
-		err := inlineLaunchableLifeCycleScript(mockStore, "env-abc", info)
+		err := InlineLaunchableLifeCycleScript(mockStore, "env-abc", info)
 
 		assert.NoError(t, err)
 		assert.Empty(t, mockStore.FetchedLifeCycleScriptIDs)
@@ -1428,7 +1428,7 @@ func TestInlineLaunchableLifeCycleScript(t *testing.T) {
 			},
 		}
 
-		err := inlineLaunchableLifeCycleScript(mockStore, "env-abc", info)
+		err := InlineLaunchableLifeCycleScript(mockStore, "env-abc", info)
 
 		assert.NoError(t, err)
 		assert.Empty(t, mockStore.FetchedLifeCycleScriptIDs)

@@ -276,6 +276,9 @@ func launchName(launchableName string, requestedName string, local bool) (string
 }
 
 func runRemoteLaunch(args remoteLaunchArgs) error {
+	if err := gpucreate.InlineLaunchableLifeCycleScript(args.store, args.launchableID, args.info); err != nil {
+		return fmt.Errorf("inline launchable lifecycle script: %w", err)
+	}
 	instanceTypes, err := remoteInstanceTypes(args.options.instanceType, args.info.CreateWorkspaceRequest.InstanceType)
 	if err != nil {
 		return err
