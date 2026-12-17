@@ -159,7 +159,12 @@ func (f FileStore) WriteBrevSSHConfig(config string) error {
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	err = afero.WriteFile(f.fs, bsp, []byte(config), 0o644)
+	tmp := bsp + ".tmp"
+	err = afero.WriteFile(f.fs, tmp, []byte(config), 0o644)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
+	err = f.fs.Rename(tmp, bsp)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}

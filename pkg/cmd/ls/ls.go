@@ -414,7 +414,7 @@ func (ls Ls) RunWorkspaces(ctx context.Context, cliAuth auth.CLIAuth, org *entit
 	}
 	go func() {
 		defer wg.Done()
-		allWorkspaces, wsErr = ls.lsStore.GetWorkspaces(org.ID, nil)
+		allWorkspaces, wsErr = ls.lsStore.GetWorkspaces(org.ID, &store.GetWorkspacesOptions{Lite: true})
 	}()
 	go func() {
 		defer wg.Done()

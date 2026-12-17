@@ -94,6 +94,28 @@ func enrichWorkspacesWithSSHAccess(ctx context.Context, client environmentSSHCli
 	return workspaces
 }
 
+func resolveSingleWorkspaceSSH(store RefreshStore, workspace entity.Workspace) entity.Workspace {
+	if workspace.Status != entity.Running {
+		return workspace
+	}
+
+	user, err := store.GetCurrentUser()
+	if err != nil {
+		log.Printf("workspace SSH access: current user lookup failed, using legacy configuration for %s: %v", workspace.ID, err)
+		return workspace
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), sshAccessLookupTimeout)
+	defer cancel()
+
+	resolved, err := resolveWorkspaceSSH(ctx, store.DevPlane().Environments, user.ID, workspace)
+	if err != nil {
+		log.Printf("workspace SSH access: using legacy configuration for %s: %v", workspace.ID, err)
+		return workspace
+	}
+	return resolved
+}
+
 func resolveWorkspaceSSH(
 	ctx context.Context,
 	client environmentSSHClient,
