@@ -6,7 +6,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "login-nvidia",
+      "name": "login-kas",
       "type": "go",
       "request": "launch",
       "mode": "debug",
