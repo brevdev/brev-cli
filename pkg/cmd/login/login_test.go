@@ -211,7 +211,7 @@ func TestRunLoginWithAPIKey_SavesKeyAndResolvedOrg(t *testing.T) {
 	loginStore := &mockLoginStore{listOrgs: []entity.Organization{{ID: "org-test", Name: "TestOrg"}}}
 	opts := LoginOptions{Auth: auth, LoginStore: loginStore}
 
-	err := opts.RunLogin(terminal.New(), "", "  "+testAPIKey+"  ", "", false, "", "")
+	err := opts.RunLogin(terminal.New(), "", "  "+testAPIKey+"  ", "", false, "")
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, auth.apiKeyCalls)
@@ -230,18 +230,32 @@ func TestRunLoginWithAPIKey_SavesKeyAndResolvedOrg(t *testing.T) {
 	assert.Equal(t, 0, loginStore.updateUserCalls)
 }
 
+func TestNewCmdLogin_RejectsAuthFlag(t *testing.T) {
+	for _, provider := range []string{"legacy", "nvidia"} {
+		t.Run(provider, func(t *testing.T) {
+			cmd := NewCmdLogin(terminal.New(), &mockLoginStore{}, &mockLoginAuth{})
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs([]string{"--auth", provider})
+
+			err := cmd.Execute()
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unknown flag: --auth")
+		})
+	}
+}
+
 func TestRunLoginWithAPIKey_RejectsConflictingFlags(t *testing.T) {
 	tests := []struct {
-		name             string
-		loginToken       string
-		skipBrowser      bool
-		emailFlag        string
-		authProviderFlag string
+		name        string
+		loginToken  string
+		skipBrowser bool
+		emailFlag   string
 	}{
 		{name: "token", loginToken: "token"},
 		{name: "skip browser", skipBrowser: true},
 		{name: "email", emailFlag: "user@example.com"},
-		{name: "auth provider", authProviderFlag: "nvidia"},
 	}
 
 	for _, tt := range tests {
@@ -249,7 +263,7 @@ func TestRunLoginWithAPIKey_RejectsConflictingFlags(t *testing.T) {
 			auth := &mockLoginAuth{}
 			opts := LoginOptions{Auth: auth, LoginStore: &mockLoginStore{}}
 
-			err := opts.RunLogin(terminal.New(), tt.loginToken, testAPIKey, "org-test", tt.skipBrowser, tt.emailFlag, tt.authProviderFlag)
+			err := opts.RunLogin(terminal.New(), tt.loginToken, testAPIKey, "org-test", tt.skipBrowser, tt.emailFlag)
 
 			require.Error(t, err)
 			assert.Equal(t, 0, auth.apiKeyCalls)
@@ -314,7 +328,7 @@ func TestRunLoginWithAPIKey_AutoResolvesOrgWhenOrgIDOmitted(t *testing.T) {
 	loginStore := &mockLoginStore{listOrgs: []entity.Organization{{ID: "org-123", Name: "TestOrg"}}}
 	opts := LoginOptions{Auth: auth, LoginStore: loginStore}
 
-	err := opts.RunLogin(terminal.New(), "", testAPIKey, "", false, "", "")
+	err := opts.RunLogin(terminal.New(), "", testAPIKey, "", false, "")
 
 	require.NoError(t, err)
 	assert.Equal(t, 1, auth.apiKeyCalls)
@@ -328,7 +342,7 @@ func TestRunLoginWithAPIKey_ResolveOrgFailureRejects(t *testing.T) {
 	loginStore := &mockLoginStore{listOrgsErr: assert.AnError}
 	opts := LoginOptions{Auth: auth, LoginStore: loginStore}
 
-	err := opts.RunLogin(terminal.New(), "", testAPIKey, "", false, "", "")
+	err := opts.RunLogin(terminal.New(), "", testAPIKey, "", false, "")
 
 	require.Error(t, err)
 	assert.Equal(t, 0, auth.apiKeyCalls, "must not save when the key can't be resolved/validated")
@@ -349,7 +363,7 @@ func TestRunLoginWithAPIKey_FlagKeyActivatesOverEnvKey(t *testing.T) {
 	}
 	opts := LoginOptions{Auth: auth, LoginStore: loginStore}
 
-	err := opts.RunLogin(terminal.New(), "", testAPIKey, "", false, "", "")
+	err := opts.RunLogin(terminal.New(), "", testAPIKey, "", false, "")
 
 	require.NoError(t, err)
 	assert.Equal(t, testAPIKey, seenEnv, "flag key must be active during org resolution")
@@ -362,7 +376,7 @@ func TestRunLogin_TokenLoginSuppressesEnvAPIKey(t *testing.T) {
 	auth := &mockLoginAuth{}
 	opts := LoginOptions{Auth: auth, LoginStore: &mockLoginStore{}}
 
-	err := opts.RunLogin(terminal.New(), "some-login-token", "", "", false, "", "")
+	err := opts.RunLogin(terminal.New(), "some-login-token", "", "", false, "")
 
 	require.NoError(t, err)
 	assert.Equal(t, "", os.Getenv(authpkg.APIKeyEnvVar), "browser/token login must clear BREV_API_KEY so the saved JWT is used")
@@ -374,7 +388,7 @@ func TestRunLoginWithOrgIDWithoutAPIKeyRejects(t *testing.T) {
 	loginStore := &mockLoginStore{}
 	opts := LoginOptions{Auth: auth, LoginStore: loginStore}
 
-	err := opts.RunLogin(terminal.New(), "", "", "org-test", false, "", "")
+	err := opts.RunLogin(terminal.New(), "", "", "org-test", false, "")
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "org-id can only be used with api-key")

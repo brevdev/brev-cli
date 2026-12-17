@@ -149,25 +149,14 @@ func TestExternalNodeAuth_FallsBackToEphemeralLogin(t *testing.T) {
 	assert.Equal(t, "user@example.com", cached)
 }
 
-// StandardLogin pre-fills the Kas authenticator with the cached email; the
-// cast mirrors the wiring in cmd.go which then sets ShouldPromptEmail.
+// StandardLogin pre-fills the NVIDIA authenticator with the cached email.
 func TestExternalNodeAuth_EphemeralLoginPreFillsEmailPrompt(t *testing.T) {
-	authenticator := auth.StandardLogin("", "cached@example.com", nil)
-	kas, ok := authenticator.(auth.KasAuthenticator)
-	require.True(t, ok, "StandardLogin with a cached email must return a KasAuthenticator for pre-fill")
-	assert.Equal(t, "cached@example.com", kas.Email)
+	authenticator := auth.StandardLogin("cached@example.com", nil)
+	assert.Equal(t, "cached@example.com", authenticator.Email)
 }
 
 type mockNodeAuthOAuth struct {
 	loginTokens *auth.LoginTokens
-}
-
-func (m mockNodeAuthOAuth) GetCredentialProvider() entity.CredentialProvider {
-	return "mock"
-}
-
-func (m mockNodeAuthOAuth) IsTokenValid(string) bool {
-	return true
 }
 
 func (m mockNodeAuthOAuth) DoDeviceAuthFlow(_ func(string, string)) (*auth.LoginTokens, error) {

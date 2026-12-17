@@ -8,6 +8,7 @@ import (
 
 	"github.com/brevdev/brev-cli/pkg/entity"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
@@ -56,14 +57,6 @@ type MockOauth struct {
 	authTokens  *entity.AuthTokens
 	loginTokens *LoginTokens
 	flowDone    bool
-}
-
-func (m *MockOauth) GetCredentialProvider() entity.CredentialProvider {
-	return "mock"
-}
-
-func (m *MockOauth) IsTokenValid(token string) bool {
-	return true
 }
 
 func (m *MockOauth) DoDeviceAuthFlow(_ func(string, string)) (*LoginTokens, error) {
@@ -392,7 +385,7 @@ func TestLoginWithAPIKey_EmptyKeyReturnsError(t *testing.T) {
 	assert.False(t, s.didSave)
 }
 
-func TestStandardLogin_APIKeyCredentialDoesNotProbeOAuthProviders(t *testing.T) {
+func TestStandardLogin_APIKeyCredentialDoesNotPrint(t *testing.T) {
 	oldStdout := os.Stdout
 	t.Cleanup(func() {
 		os.Stdout = oldStdout
@@ -401,7 +394,7 @@ func TestStandardLogin_APIKeyCredentialDoesNotProbeOAuthProviders(t *testing.T) 
 	require.NoError(t, err)
 	os.Stdout = writePipe
 
-	_ = StandardLogin("", "", &entity.AuthTokens{
+	_ = StandardLogin("", &entity.AuthTokens{
 		AccessToken: "existing-jwt",
 		APIKey:      testAPIKey,
 	})
@@ -411,6 +404,32 @@ func TestStandardLogin_APIKeyCredentialDoesNotProbeOAuthProviders(t *testing.T) 
 	out, err := io.ReadAll(readPipe)
 	assert.NoError(t, err)
 	assert.Empty(t, string(out))
+}
+
+func TestStandardLogin_Email(t *testing.T) {
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"email": "saved@example.com",
+	}).SignedString([]byte("test-secret"))
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name       string
+		email      string
+		tokens     *entity.AuthTokens
+		wantEmail  string
+		wantPrompt bool
+	}{
+		{name: "no credentials"},
+		{name: "saved email", tokens: &entity.AuthTokens{AccessToken: token}, wantEmail: "saved@example.com", wantPrompt: true},
+		{name: "explicit email", email: "explicit@example.com", tokens: &entity.AuthTokens{AccessToken: token}, wantEmail: "explicit@example.com"},
+		{name: "API key ignores saved email", tokens: &entity.AuthTokens{AccessToken: token, APIKey: testAPIKey}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			authenticator := StandardLogin(tt.email, tt.tokens)
+			assert.Equal(t, tt.wantEmail, authenticator.Email)
+			assert.Equal(t, tt.wantPrompt, authenticator.ShouldPromptEmail)
+		})
+	}
 }
 
 func TestStandardLogin_UnknownCredentialDoesNotPrint(t *testing.T) {
@@ -424,7 +443,7 @@ func TestStandardLogin_UnknownCredentialDoesNotPrint(t *testing.T) {
 			require.NoError(t, err)
 			os.Stdout = writePipe
 
-			authenticator := StandardLogin("", "", &entity.AuthTokens{
+			authenticator := StandardLogin("", &entity.AuthTokens{
 				AccessToken:  token,
 				RefreshToken: "refresh-token",
 			})
@@ -434,15 +453,9 @@ func TestStandardLogin_UnknownCredentialDoesNotPrint(t *testing.T) {
 			out, err := io.ReadAll(readPipe)
 			assert.NoError(t, err)
 			assert.Empty(t, string(out))
-			_, ok := authenticator.(KasAuthenticator)
-			assert.True(t, ok, "unrecognized credential must fall back to the default provider")
+			assert.Empty(t, authenticator.Email)
 		})
 	}
-}
-
-func TestOAuthRetrieverGetByToken_NoMatchReturnsSentinel(t *testing.T) {
-	_, err := NewOAuthRetriever(nil).GetByToken("not-a-jwt")
-	assert.ErrorIs(t, err, ErrNoOAuthForToken)
 }
 
 func TestSuccessNoRefreshGetFreshAccessTokenOrLogin(t *testing.T) {

@@ -38,7 +38,6 @@ ifdef env
 	@echo '# Auto-generated wrapper with environment overrides' >> brev
 	@echo 'export BREV_CONSOLE_URL="https://dev.brev.nvidia.com"' >> brev
 	@echo 'export BREV_AUTH_URL="https://api.stg.ngc.nvidia.com"' >> brev
-	@echo 'export BREV_AUTH_ISSUER_URL="https://stg.login.nvidia.com"' >> brev
 ifeq ($(env),local-stack)
 	@echo 'export BREV_API_URL="http://localhost:8080"' >> brev
 	@echo 'export BREV_PUBLIC_API_URL="http://localhost:8081"' >> brev

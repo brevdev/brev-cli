@@ -13,9 +13,7 @@
       "program": "${workspaceFolder}/main.go",
       // "envFile": "${workspaceFolder}/local.env",
       "args": [
-        "login",
-        "--auth",
-        "kas"
+        "login"
       ],
     },
     {

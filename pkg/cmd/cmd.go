@@ -105,7 +105,7 @@ func NewBrevCommand() *cobra.Command { //nolint:funlen,gocognit,gocyclo // defin
 
 	tokens, _ := fsStore.GetAuthTokens()
 
-	authenticator := auth.StandardLogin("", "", tokens)
+	authenticator := auth.StandardLogin("", tokens)
 
 	// super annoying. this is needed to make the import stay
 	_ = color.New(color.FgYellow, color.Bold).SprintFunc()
@@ -263,12 +263,9 @@ func NewBrevCommand() *cobra.Command { //nolint:funlen,gocognit,gocyclo // defin
 	// Pre-fill the cached email so the user sees a confirmation prompt instead of
 	// having to type it from scratch every time.
 	cachedEmail, _ := fsStore.GetCachedEmail()
-	memAuthenticator := auth.StandardLogin("", cachedEmail, nil)
+	memAuthenticator := auth.StandardLogin(cachedEmail, nil)
 	if cachedEmail != "" {
-		if kas, ok := memAuthenticator.(auth.KasAuthenticator); ok {
-			kas.ShouldPromptEmail = true
-			memAuthenticator = kas
-		}
+		memAuthenticator.ShouldPromptEmail = true
 	}
 	memLoginAuth := auth.NewLoginAuth(&emailCachingAuthStore{
 		MemoryAuthStore: store.NewMemoryAuthStore(),

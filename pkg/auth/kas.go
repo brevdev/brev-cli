@@ -18,30 +18,18 @@ import (
 
 var _ OAuth = KasAuthenticator{}
 
-const CredentialProviderKAS entity.CredentialProvider = "kas"
-
 type KasAuthenticator struct {
 	Email             string
 	ShouldPromptEmail bool
 	BaseURL           string
 	PollTimeout       time.Duration
-	Issuer            string
 	RedirectURI       string
 }
 
-func (a KasAuthenticator) GetCredentialProvider() entity.CredentialProvider {
-	return CredentialProviderKAS
-}
-
-func (a KasAuthenticator) IsTokenValid(token string) bool {
-	return IssuerCheck(token, a.Issuer)
-}
-
-func NewKasAuthenticator(email, baseURL, issuer string, shouldPromptEmail bool, redirectURI string) KasAuthenticator {
+func NewKasAuthenticator(email, baseURL string, shouldPromptEmail bool, redirectURI string) KasAuthenticator {
 	return KasAuthenticator{
 		Email:             email,
 		ShouldPromptEmail: shouldPromptEmail,
-		Issuer:            issuer,
 		BaseURL:           baseURL,
 		PollTimeout:       5 * time.Minute,
 		RedirectURI:       redirectURI,

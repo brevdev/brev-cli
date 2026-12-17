@@ -10,13 +10,6 @@ import (
 	"github.com/brevdev/brev-cli/pkg/collections"
 )
 
-// CredentialProvider describes which authentication system is resposnible for auth tokens.
-type CredentialProvider string
-
-const (
-	CredientialProviderUnspecified CredentialProvider = ""
-)
-
 type AuthTokens struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -161,23 +154,16 @@ const (
 	Standard GlobalUserType = "Standard"
 )
 
-type ExternalIdentity struct {
-	IdentityID string `json:"identity_id,omitempty"`
-	Provider   string `json:"provider,omitempty"`
-	ExternalID string `json:"external_id,omitempty"`
-}
-
 type User struct {
-	ID                 string                 `json:"id"`
-	PublicKey          string                 `json:"publicKey,omitempty"`
-	Username           string                 `json:"username"`
-	Name               string                 `json:"name"`
-	Email              string                 `json:"email"`
-	WorkspacePassword  string                 `json:"workspacePassword"`
-	GlobalUserType     GlobalUserType         `json:"globalUserType"`
-	IdeConfig          IDEConfig              `json:"ideConfig,omitempty"`
-	OnboardingData     map[string]interface{} `json:"onboardingData"`
-	ExternalIdentities []*ExternalIdentity    `json:"externalIdentities,omitempty"`
+	ID                string                 `json:"id"`
+	PublicKey         string                 `json:"publicKey,omitempty"`
+	Username          string                 `json:"username"`
+	Name              string                 `json:"name"`
+	Email             string                 `json:"email"`
+	WorkspacePassword string                 `json:"workspacePassword"`
+	GlobalUserType    GlobalUserType         `json:"globalUserType"`
+	IdeConfig         IDEConfig              `json:"ideConfig,omitempty"`
+	OnboardingData    map[string]interface{} `json:"onboardingData"`
 }
 
 type UserKeys struct {

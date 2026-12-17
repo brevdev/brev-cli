@@ -61,38 +61,6 @@ type AuthStore interface {
 type OAuth interface {
 	DoDeviceAuthFlow(onStateRetrieved func(url string, code string)) (*LoginTokens, error)
 	GetNewAuthTokensWithRefresh(refreshToken string) (*entity.AuthTokens, error)
-	GetCredentialProvider() entity.CredentialProvider
-	IsTokenValid(token string) bool
-}
-
-type OAuthRetriever struct {
-	oauths []OAuth
-}
-
-func NewOAuthRetriever(oauths []OAuth) *OAuthRetriever {
-	return &OAuthRetriever{
-		oauths: oauths,
-	}
-}
-
-var ErrNoOAuthForToken = errors.New("no oauth found for token")
-
-func (o *OAuthRetriever) GetByProvider(provider entity.CredentialProvider) (OAuth, error) {
-	for _, oauth := range o.oauths {
-		if oauth.GetCredentialProvider() == provider {
-			return oauth, nil
-		}
-	}
-	return nil, fmt.Errorf("no oauth found for provider %s", provider)
-}
-
-func (o *OAuthRetriever) GetByToken(token string) (OAuth, error) {
-	for _, oauth := range o.oauths {
-		if oauth.IsTokenValid(token) {
-			return oauth, nil
-		}
-	}
-	return nil, ErrNoOAuthForToken
 }
 
 type Auth struct {
@@ -498,20 +466,6 @@ func isAccessTokenValid(token string) (bool, error) {
 	return true, nil
 }
 
-func IssuerCheck(token string, issuer string) bool {
-	parser := jwt.Parser{}
-	claims := jwt.MapClaims{}
-	_, _, err := parser.ParseUnverified(token, &claims)
-	if err != nil {
-		return false
-	}
-	iss, ok := claims["iss"].(string)
-	if !ok {
-		return false
-	}
-	return iss == issuer
-}
-
 func GetEmailFromToken(token string) string {
 	parser := jwt.Parser{}
 	claims := jwt.MapClaims{}
@@ -526,72 +480,18 @@ func GetEmailFromToken(token string) string {
 	return email
 }
 
-func AuthProviderFlagToCredentialProvider(authProviderFlag string) entity.CredentialProvider {
-	if authProviderFlag == "" {
-		return ""
-	}
-	if authProviderFlag == "nvidia" {
-		return CredentialProviderKAS
-	}
-	return CredentialProviderAuth0
-}
-
-func StandardLogin(authProvider string, email string, tokens *entity.AuthTokens) OAuth {
-	// Set KAS as the default authenticator
+func StandardLogin(email string, tokens *entity.AuthTokens) KasAuthenticator {
+	// Reuse the saved email for NVIDIA login.
 	shouldPromptEmail := false
 	if email == "" && tokens != nil && tokens.AccessToken != "" && tokens.APIKey == "" {
 		email = GetEmailFromToken(tokens.AccessToken)
 		shouldPromptEmail = true
 	}
 
-	kasAuthenticator := NewKasAuthenticator(
+	return NewKasAuthenticator(
 		email,
 		config.GlobalConfig.GetBrevAuthURL(),
-		config.GlobalConfig.GetBrevAuthIssuerURL(),
 		shouldPromptEmail,
 		config.GlobalConfig.GetConsoleURL(),
 	)
-
-	// Create the auth0 authenticator as an alternative
-	auth0Authenticator := Auth0Authenticator{
-		Issuer:             "https://brevdev.us.auth0.com/",
-		Audience:           "https://brevdev.us.auth0.com/api/v2/",
-		ClientID:           "JaqJRLEsdat5w7Tb0WqmTxzIeqwqepmk",
-		DeviceCodeEndpoint: "https://brevdev.us.auth0.com/oauth/device/code",
-		OauthTokenEndpoint: "https://brevdev.us.auth0.com/oauth/token",
-	}
-
-	// Default to KAS authenticator
-	var authenticator OAuth = kasAuthenticator
-
-	authRetriever := NewOAuthRetriever([]OAuth{
-		auth0Authenticator,
-		kasAuthenticator,
-	})
-
-	if tokens != nil && tokens.AccessToken != "" && tokens.APIKey == "" {
-		authenticatorFromToken, err := authRetriever.GetByToken(tokens.AccessToken)
-		switch {
-		case err == nil:
-			authenticator = authenticatorFromToken
-		case errors.Is(err, ErrNoOAuthForToken):
-			// make user re-authenticate rather than printing an error.
-		default:
-			breverrors.GetDefaultErrorReporter().ReportError(err)
-		}
-	}
-
-	if authProvider != "" {
-		provider := AuthProviderFlagToCredentialProvider(authProvider)
-		if provider == CredentialProviderAuth0 || provider == CredentialProviderKAS {
-			oauth, errr := authRetriever.GetByProvider(provider)
-			if errr != nil {
-				fmt.Printf("%v\n", errr)
-			} else {
-				authenticator = oauth
-			}
-		}
-	}
-
-	return authenticator
 }
