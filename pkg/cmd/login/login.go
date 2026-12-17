@@ -63,7 +63,6 @@ func NewCmdLogin(t *terminal.Terminal, loginStore LoginStore, loginAuth Auth) *c
 	var apiKeyOrgID string
 	var skipBrowser bool
 	var emailFlag string
-	var authProviderFlag string
 
 	cmd := &cobra.Command{
 		Annotations:           map[string]string{"configuration": ""},
@@ -80,7 +79,7 @@ func NewCmdLogin(t *terminal.Terminal, loginStore LoginStore, loginAuth Auth) *c
 					return breverrors.NewValidationError(auth.APIKeyOrganizationOverrideNotSupportedMessage)
 				}
 			}
-			err := opts.RunLogin(t, loginToken, apiKey, apiKeyOrgID, skipBrowser, emailFlag, authProviderFlag)
+			err := opts.RunLogin(t, loginToken, apiKey, apiKeyOrgID, skipBrowser, emailFlag)
 			if err != nil {
 				err2 := RunTasksForUser(t)
 				if err2 != nil {
@@ -109,7 +108,6 @@ func NewCmdLogin(t *terminal.Terminal, loginStore LoginStore, loginAuth Auth) *c
 	_ = cmd.Flags().MarkDeprecated("org-id", "the org is now resolved automatically from the API key")
 	cmd.Flags().BoolVar(&skipBrowser, "skip-browser", false, "print url instead of auto opening browser")
 	cmd.Flags().StringVar(&emailFlag, "email", "", "email to use for authentication")
-	cmd.Flags().StringVar(&authProviderFlag, "auth", "", "authentication provider to use (nvidia or legacy, default is nvidia)")
 	return cmd
 }
 
@@ -158,10 +156,10 @@ func (o LoginOptions) getOrCreateOrg(username string) (*entity.Organization, err
 	return org, nil
 }
 
-func (o LoginOptions) RunLogin(t *terminal.Terminal, loginToken string, apiKey string, apiKeyOrgID string, skipBrowser bool, emailFlag string, authProviderFlag string) error {
+func (o LoginOptions) RunLogin(t *terminal.Terminal, loginToken string, apiKey string, apiKeyOrgID string, skipBrowser bool, emailFlag string) error {
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey != "" {
-		return o.doApiKeyLogin(t, loginToken, apiKey, skipBrowser, emailFlag, authProviderFlag)
+		return o.doApiKeyLogin(t, loginToken, apiKey, skipBrowser, emailFlag)
 	}
 	if strings.TrimSpace(apiKeyOrgID) != "" {
 		return breverrors.NewValidationError("org-id can only be used with api-key")
@@ -174,17 +172,7 @@ func (o LoginOptions) RunLogin(t *terminal.Terminal, loginToken string, apiKey s
 
 	tokens, _ := o.LoginStore.GetAuthTokens()
 
-	if authProviderFlag != "" && authProviderFlag != "nvidia" && authProviderFlag != "legacy" {
-		return breverrors.NewValidationError("auth provider must be nvidia or legacy")
-	}
-
-	authenticator := auth.StandardLogin(authProviderFlag, emailFlag, tokens)
-
-	if emailFlag != "" && authenticator.GetCredentialProvider() != auth.CredentialProviderKAS {
-		return breverrors.NewValidationError("email flag can only be used with nvidia auth provider")
-	}
-
-	o.Auth = auth.NewAuth(o.LoginStore, authenticator)
+	o.Auth = auth.NewAuth(o.LoginStore, auth.StandardLogin(emailFlag, tokens))
 
 	caretType := color.New(color.FgGreen, color.Bold).SprintFunc()
 	fmt.Print("\n")
@@ -214,9 +202,9 @@ func (o LoginOptions) RunLogin(t *terminal.Terminal, loginToken string, apiKey s
 	return nil
 }
 
-func (o LoginOptions) doApiKeyLogin(t *terminal.Terminal, loginToken string, apiKey string, skipBrowser bool, emailFlag string, authProviderFlag string) error {
-	if loginToken != "" || skipBrowser || emailFlag != "" || authProviderFlag != "" {
-		return breverrors.NewValidationError("api-key cannot be used with token, skip-browser, email, or auth flags")
+func (o LoginOptions) doApiKeyLogin(t *terminal.Terminal, loginToken string, apiKey string, skipBrowser bool, emailFlag string) error {
+	if loginToken != "" || skipBrowser || emailFlag != "" {
+		return breverrors.NewValidationError("api-key cannot be used with token, skip-browser, or email flags")
 	}
 	apiKey = strings.TrimSpace(apiKey)
 
