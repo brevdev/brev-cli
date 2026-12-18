@@ -78,6 +78,10 @@ func WaitForSSHToBeAvailable(keyStore BrevKeyStore, sshAlias string, s *spinner.
 		}
 
 		if attempt >= sshAvailabilityMaxAttempts {
+			if errors.Is(err, errNoBrevSSHEntry) && out != "" {
+				return breverrors.NewValidationError(withSSHConfigStderr(
+					fmt.Sprintf("no Brev SSH config entry for %s", sshAlias), out))
+			}
 			if aliasUnresolved {
 				return breverrors.NewValidationError(fmt.Sprintf(
 					"no SSH address for %s yet; it is probably still provisioning — try again shortly", sshAlias))
@@ -111,7 +115,7 @@ func attemptSSH(ctx context.Context, keyStore BrevKeyStore, sshAlias string) (st
 		return err.Error(), err
 	}
 	if !target.FromBrevConfig {
-		return fmt.Sprintf("no Brev SSH config entry for %s", sshAlias), errNoBrevSSHEntry
+		return target.Stderr, errNoBrevSSHEntry
 	}
 
 	cmd := exec.CommandContext(ctx, "ssh",
@@ -144,6 +148,7 @@ type SSHTarget struct {
 	Port           string
 	ProxyCommand   string
 	FromBrevConfig bool
+	Stderr         string
 }
 
 func (t SSHTarget) String() string {
@@ -170,11 +175,20 @@ func RequireBrevSSHTarget(keyStore BrevKeyStore, sshAlias string) (SSHTarget, er
 		return SSHTarget{}, err
 	}
 	if !target.FromBrevConfig {
-		return SSHTarget{}, breverrors.NewValidationError(fmt.Sprintf(
-			"no Brev SSH config entry for %s, so not connecting: ssh would look %s up as a hostname and could reach a different machine\nrun 'brev refresh' and try again, or check the instance with: brev ls",
-			sshAlias, sshAlias))
+		msg := fmt.Sprintf(
+			"no Brev SSH config entry for %s, so not connecting: ssh would look %s up as a hostname and could reach a different machine",
+			sshAlias, sshAlias)
+		return SSHTarget{}, breverrors.NewValidationError(withSSHConfigStderr(msg, target.Stderr) +
+			"\nrun 'brev refresh' and try again, or check the instance with: brev ls")
 	}
 	return target, nil
+}
+
+func withSSHConfigStderr(msg string, sshConfigStderr string) string {
+	if sshConfigStderr == "" {
+		return msg
+	}
+	return msg + "\nssh -G reported: " + sshConfigStderr
 }
 
 func resolveSSHTarget(ctx context.Context, keyStore BrevKeyStore, sshAlias string) (SSHTarget, error) {
@@ -184,18 +198,21 @@ func resolveSSHTarget(ctx context.Context, keyStore BrevKeyStore, sshAlias strin
 	}
 	brevKeyDir := filepath.Dir(privateKeyPath) + string(filepath.Separator)
 
+	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "ssh", "-G", sshAlias) //nolint:gosec // alias is the same internal SSH target passed to ssh
+	cmd.Stderr = &stderr
 	cmd.WaitDelay = sshAvailabilityWaitDelay
 	output, err := cmd.Output()
+	sshStderr := strings.TrimSpace(stderr.String())
 	if err != nil {
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && len(bytes.TrimSpace(exitErr.Stderr)) > 0 {
-			return SSHTarget{}, errors.New(strings.TrimSpace(string(exitErr.Stderr)))
+		if errors.As(err, &exitErr) && sshStderr != "" {
+			return SSHTarget{}, errors.New(sshStderr)
 		}
 		return SSHTarget{}, breverrors.WrapAndTrace(err)
 	}
 
-	var target SSHTarget
+	target := SSHTarget{Stderr: sshStderr}
 	scanner := bufio.NewScanner(bytes.NewReader(output))
 	for scanner.Scan() {
 		key, value, found := strings.Cut(scanner.Text(), " ")

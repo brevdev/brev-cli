@@ -301,6 +301,10 @@ func answerDNSFallbackLookup(alias string) string {
 	return answerConfigLookup("user sschuur", "hostname "+alias, "port 22", "identityfile ~/.ssh/id_rsa", "identityfile ~/.ssh/id_ed25519")
 }
 
+func reportOnConfigLookup(stderr string) string {
+	return "if [ \"$1\" = \"-G\" ]; then echo '" + stderr + "' >&2; fi\n"
+}
+
 func TestResolveSSHTarget(t *testing.T) {
 	tests := []struct {
 		name           string
@@ -379,6 +383,18 @@ func TestRequireBrevSSHTarget_RefusesDNSFallback(t *testing.T) {
 	assert.IsType(t, breverrors.ValidationError{}, pkgerrors.Cause(err), "expected failures must render without a stack trace")
 }
 
+func TestRequireBrevSSHTarget_ReportsSSHConfigStderr(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeSSH(t, dir, reportOnConfigLookup("brev: could not issue ssh certificate: forbidden")+
+		answerDNSFallbackLookup("nemotron")+"exit 255\n")
+
+	_, err := RequireBrevSSHTarget(brevKeyStore(dir), "nemotron")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no Brev SSH config entry for nemotron")
+	assert.Contains(t, err.Error(), "ssh -G reported: brev: could not issue ssh certificate: forbidden")
+}
+
 func TestWaitForSSHToBeAvailable_NeverConnectsWithoutBrevEntry(t *testing.T) {
 	dir := t.TempDir()
 	connectionsFile := filepath.Join(dir, "connections")
@@ -428,4 +444,46 @@ func TestWaitForSSHToBeAvailable_ConnectsOnceRefreshAddsBrevEntry(t *testing.T) 
 	raw, readErr := os.ReadFile(connectionsFile)
 	require.NoError(t, readErr)
 	assert.Equal(t, "connected", strings.TrimSpace(string(raw)), "only the attempt after the refresh may connect")
+}
+
+func TestWaitForSSHToBeAvailable_ConnectsFirstTryWithBrevEntry(t *testing.T) {
+	dir := t.TempDir()
+	keyStore := brevKeyStore(dir)
+	connectionsFile := filepath.Join(dir, "connections")
+	writeFakeSSH(t, dir, answerBrevConfigLookup(keyStore)+
+		"echo connected >> "+connectionsFile+"\n"+
+		"exit 0\n")
+
+	refreshes := 0
+	err := WaitForSSHToBeAvailable(keyStore, "nemotron", spinner.New(spinner.CharSets[9], 100*time.Millisecond), func() error {
+		refreshes++
+		return nil
+	})
+
+	require.NoError(t, err)
+	assert.Zero(t, refreshes, "a working Brev entry must not trigger a config refresh")
+	raw, readErr := os.ReadFile(connectionsFile)
+	require.NoError(t, readErr)
+	assert.Equal(t, "connected", strings.TrimSpace(string(raw)), "ssh must connect exactly once")
+}
+
+func TestWaitForSSHToBeAvailable_ReportsSSHConfigStderrWithoutBrevEntry(t *testing.T) {
+	dir := t.TempDir()
+	connectionsFile := filepath.Join(dir, "connections")
+	writeFakeSSH(t, dir, reportOnConfigLookup("brev: could not issue ssh certificate: forbidden")+
+		answerDNSFallbackLookup("nemotron")+
+		"echo connected >> "+connectionsFile+"\n"+
+		"exit 0\n")
+
+	originalSleep := sshAvailabilityRetrySleep
+	sshAvailabilityRetrySleep = 0
+	t.Cleanup(func() { sshAvailabilityRetrySleep = originalSleep })
+
+	err := WaitForSSHToBeAvailable(brevKeyStore(dir), "nemotron", spinner.New(spinner.CharSets[9], 100*time.Millisecond), func() error { return nil })
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no Brev SSH config entry for nemotron")
+	assert.Contains(t, err.Error(), "ssh -G reported: brev: could not issue ssh certificate: forbidden")
+	assert.IsType(t, breverrors.ValidationError{}, pkgerrors.Cause(err), "expected failures must render without a stack trace")
+	assert.NoFileExists(t, connectionsFile, "a name with no Brev entry must never be connected to")
 }
