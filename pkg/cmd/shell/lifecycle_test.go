@@ -2,11 +2,14 @@ package shell
 
 import (
 	"errors"
+	"net/http"
 	"testing"
 
 	nodev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 	"github.com/brevdev/brev-cli/pkg/auth"
 	"github.com/brevdev/brev-cli/pkg/entity"
+	"github.com/brevdev/brev-cli/pkg/store"
+	"github.com/go-resty/resty/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,9 +21,6 @@ type shellTestStore struct {
 	workspace entity.Workspace
 	tokenErr  error
 	lookupErr error
-	retryErr  error
-	retryStop bool
-	lookups   int
 }
 
 func (s *shellTestStore) GetAccessToken() (string, error)            { return "token", s.tokenErr }
@@ -33,18 +33,25 @@ func (s *shellTestStore) GetActiveOrganizationOrDefault() (*entity.Organization,
 	return &entity.Organization{ID: "org-1"}, nil
 }
 
-func (s *shellTestStore) GetWorkspaceByNameOrID(org, name string) ([]entity.Workspace, error) {
-	*s.events = append(*s.events, "lookup:"+org+":"+name)
-	s.lookups++
-	if s.lookups > 1 {
-		if s.retryErr != nil {
-			return nil, s.retryErr
-		}
-		if s.retryStop {
-			s.workspace.Status = entity.Stopped
-		}
+func (s *shellTestStore) GetWorkspace(id string) (*entity.Workspace, error) {
+	*s.events = append(*s.events, "get:"+id)
+	if s.lookupErr != nil {
+		return nil, s.lookupErr
 	}
-	return []entity.Workspace{s.workspace}, s.lookupErr
+	if id != s.workspace.ID {
+		return nil, store.NewHTTPResponseError(&resty.Response{
+			RawResponse: &http.Response{StatusCode: http.StatusNotFound},
+		})
+	}
+	return &s.workspace, nil
+}
+
+func (s *shellTestStore) GetWorkspaces(org string, options *store.GetWorkspacesOptions) ([]entity.Workspace, error) {
+	if !options.Lite {
+		panic("shell must use the lite workspace list")
+	}
+	*s.events = append(*s.events, "list:"+org+":"+options.Name+":lite")
+	return []entity.Workspace{s.workspace}, nil
 }
 
 type shellSSHCall struct {
@@ -55,7 +62,7 @@ type shellSSHCall struct {
 
 type shellTest struct {
 	store      *shellTestStore
-	deps       shellDependencies
+	runner     *shellRunner
 	events     []string
 	calls      []shellSSHCall
 	sshErrors  []error
@@ -64,14 +71,28 @@ type shellTest struct {
 	tracked    []string
 }
 
+type testRefreshResult struct {
+	test *shellTest
+}
+
+func (r testRefreshResult) Await() error {
+	r.test.events = append(r.test.events, "await-refresh")
+	return r.test.refreshErr
+}
+
 func newShellTest(t *testing.T) *shellTest {
 	t.Helper()
 	t.Setenv(auth.APIKeyEnvVar, "")
 	f := &shellTest{}
 	f.store = &shellTestStore{events: &f.events, workspace: entity.Workspace{
-		ID: "ws-1", Name: "my-gpu", CreatedByUserID: "user-1", Status: entity.Running,
+		ID: "ws-1", Name: "my-gpu", OrganizationID: "org-1", CreatedByUserID: "user-1", Status: entity.Running,
 	}}
-	f.deps = shellDependencies{
+	f.runner = &shellRunner{
+		refreshWorkspace: func(workspace entity.Workspace) error {
+			f.events = append(f.events, "refresh-workspace:"+workspace.ID)
+			return f.refreshErr
+		},
+		store: f.store,
 		connect: func(alias string, host, advice bool) error {
 			f.events = append(f.events, "ssh:"+alias)
 			f.calls = append(f.calls, shellSSHCall{alias, host, advice})
@@ -80,12 +101,9 @@ func newShellTest(t *testing.T) *shellTest {
 			}
 			return nil
 		},
-		refresh: func() func() error {
+		startRefresh: func() refreshResult {
 			f.events = append(f.events, "refresh")
-			return func() error {
-				f.events = append(f.events, "await-refresh")
-				return f.refreshErr
-			}
+			return testRefreshResult{test: f}
 		},
 		waitForSSH: func(alias string, refresh func() error) error {
 			f.events = append(f.events, "wait:"+alias)
@@ -112,10 +130,10 @@ func TestShellConnectsToWorkspace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newShellTest(t)
-			err := runShellCommandWithDependencies(f.store, "ws-1", tc.host, f.deps)
+			err := f.runner.run("ws-1", tc.host)
 			require.NoError(t, err)
 			assert.Equal(t, []shellSSHCall{{tc.alias, tc.host, false}}, f.calls)
-			assert.Equal(t, []string{"lookup:org-1:ws-1", "target:" + tc.alias, "ssh:" + tc.alias}, f.events)
+			assert.Equal(t, []string{"get:ws-1", "target:" + tc.alias, "ssh:" + tc.alias}, f.events)
 			assert.Equal(t, []string{"ws-1"}, f.tracked)
 		})
 	}
@@ -142,7 +160,7 @@ func TestShellRejectsUnavailableWorkspace(t *testing.T) {
 			if tc.status != "" {
 				f.store.workspace.Status = tc.status
 			}
-			err := runShellCommandWithDependencies(f.store, "my-gpu", false, f.deps)
+			err := f.runner.run("my-gpu", false)
 			require.ErrorContains(t, err, tc.want)
 			if tc.lookupErr != nil {
 				assert.ErrorIs(t, err, lookupErr)
@@ -160,28 +178,24 @@ func TestShellRejectsUnavailableWorkspace(t *testing.T) {
 func TestShellRefreshesBeforeRetry(t *testing.T) {
 	f := newShellTest(t)
 	f.sshErrors = []error{errors.New("connection refused")}
-	err := runShellCommandWithDependencies(f.store, "my-gpu", true, f.deps)
+	err := f.runner.run("my-gpu", true)
 	require.NoError(t, err)
 	assert.Equal(t, []shellSSHCall{{"my-gpu-host", true, false}, {"my-gpu-host", true, true}}, f.calls)
 	assert.Equal(t, []string{
-		"lookup:org-1:my-gpu", "target:my-gpu-host", "ssh:my-gpu-host", "refresh",
-		"lookup:org-1:my-gpu", "await-refresh", "target:my-gpu-host", "wait:my-gpu-host",
-		"refresh", "await-refresh", "ssh:my-gpu-host",
+		"get:my-gpu", "list:org-1:my-gpu:lite", "get:ws-1", "target:my-gpu-host", "ssh:my-gpu-host",
+		"refresh-workspace:ws-1", "target:my-gpu-host", "wait:my-gpu-host",
+		"refresh-workspace:ws-1", "ssh:my-gpu-host",
 	}, f.events)
 	assert.Equal(t, []string{"ws-1"}, f.tracked)
 }
 
 func TestShellStopsOnRetryFailure(t *testing.T) {
 	failure := errors.New("retry failed")
-	for _, stage := range []string{"lookup", "stopped", "refresh", "readiness", "ssh"} {
+	for _, stage := range []string{"refresh", "readiness", "ssh"} {
 		t.Run(stage, func(t *testing.T) {
 			f := newShellTest(t)
 			f.sshErrors = []error{errors.New("connection refused")}
 			switch stage {
-			case "lookup":
-				f.store.retryErr = failure
-			case "stopped":
-				f.store.retryStop = true
 			case "refresh":
 				f.refreshErr = failure
 			case "readiness":
@@ -189,12 +203,8 @@ func TestShellStopsOnRetryFailure(t *testing.T) {
 			case "ssh":
 				f.sshErrors = append(f.sshErrors, failure)
 			}
-			err := runShellCommandWithDependencies(f.store, "my-gpu", false, f.deps)
-			if stage == "stopped" {
-				require.ErrorContains(t, err, "brev start my-gpu")
-			} else {
-				require.ErrorIs(t, err, failure)
-			}
+			err := f.runner.run("my-gpu", false)
+			require.ErrorIs(t, err, failure)
 			wantCalls := 1
 			if stage == "ssh" {
 				wantCalls = 2
@@ -230,7 +240,7 @@ func TestShellExternalNodeConnectsAndRetries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newShellTest(t)
 			f.sshErrors, f.refreshErr = tc.sshErrors, tc.refreshErr
-			err := shellIntoExternalNodeWithDependencies(f.store, testShellNode(), f.deps)
+			err := f.runner.shellIntoExternalNode(testShellNode())
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 			} else {
@@ -264,7 +274,7 @@ func TestShellExternalNodeRequiresSSHAccess(t *testing.T) {
 			case "hostname":
 				node.Ports[0].Hostname = nil
 			}
-			require.Error(t, shellIntoExternalNodeWithDependencies(f.store, node, f.deps))
+			require.Error(t, f.runner.shellIntoExternalNode(node))
 			assert.Empty(t, f.events)
 			assert.Empty(t, f.calls)
 		})
