@@ -1,20 +1,32 @@
-name: WSL Parity (prototype)
+name: WSL Parity
 
-# Prototype: verify the CLI behaves inside WSL the same as on native linux.
-# The CLI targets WSL as a linux binary (GOOS=linux, runtime.GOOS != "windows"),
-# so this runs the same statically-linked linux/amd64 artifact on ubuntu-22.04
-# and inside an Ubuntu-22.04 WSL distro, then diffs their deterministic outputs.
+# Checks that the CLI behaves the same inside WSL as on native Linux.
+# The CLI treats WSL as Linux (GOOS=linux, runtime.GOOS != "windows"). This
+# workflow builds the linux/amd64 binary and the unit-test binaries once on
+# ubuntu, then runs them inside an Ubuntu-22.04 WSL2 distro on windows-2025 and
+# compares the outputs. Builds use cgo, which go-nvml needs, the same as the
+# release linux binaries. ubuntu-22.04 and the Ubuntu-22.04 distro both have
+# glibc 2.35, so the binaries run in WSL unchanged.
 #
-# Manual dispatch until green; uncomment the pull_request block when stable.
+# The `wsl` job also checks the Windows side, which the CLI writes ssh config
+# for (C:\Users\<u>\.brev\ssh_config, read by Windows VS Code / Cursor). Those
+# probes are informational (continue-on-error) and feed the SSH-cert design
+# for WSL.
 #
-# Note: actions here are pinned to commit SHAs (with version comments) unlike
-# the rest of the repo's workflows (which use floating major tags). If this
-# workflow graduates to required CI, either keep the pins and set up a
-# dependabot/renovate bump path, or align with repo convention.
+# Actions are pinned to commit SHAs. Other workflows in this repo use floating
+# major tags. If this workflow becomes required CI, either set up a bump path
+# for the pins (dependabot/renovate) or switch to the repo convention.
 on:
   workflow_dispatch:
-  # pull_request:
-  #   branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: wsl-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  WSL_DISTRO: Ubuntu-22.04
 
 jobs:
   linux-baseline:
@@ -24,16 +36,33 @@ jobs:
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version: "1.25.0"
+          go-version: "1.26.12"
           cache: true
 
-      # Statically linked so the artifact runs in the WSL distro regardless
-      # of its glibc.
       - name: Build
-        run: CGO_ENABLED=0 go build -o brev-linux -ldflags "-X github.com/brevdev/brev-cli/pkg/cmd/version.Version=dev-parity" .
+        run: CGO_ENABLED=1 go build -o brev-linux -ldflags "-X github.com/brevdev/brev-cli/pkg/cmd/version.Version=dev-parity" .
 
       - name: Unit tests (linux baseline)
         run: go test -count=1 ./pkg/...
+
+      # Compile each package's tests to a binary so they can run inside
+      # WSL without a Go toolchain there. manifest.txt maps each binary to its
+      # package dir, where the test runs so testdata/ resolves.
+      - name: Build test binaries
+        run: |
+          set -euo pipefail
+          mkdir -p testbins
+          : > testbins/manifest.txt
+          for pkg in $(go list ./pkg/...); do
+            rel="${pkg#github.com/brevdev/brev-cli/}"
+            name="$(echo "$rel" | tr / _).test"
+            CGO_ENABLED=1 go test -c -o "testbins/$name" "$pkg"
+            # go test -c writes nothing for packages without tests.
+            if [ -f "testbins/$name" ]; then
+              echo "$name $rel" >> testbins/manifest.txt
+            fi
+          done
+          wc -l testbins/manifest.txt
 
       - name: Capture parity outputs (linux)
         run: BREV_BIN=$PWD/brev-linux scripts/parity-capture.sh parity-out/linux
@@ -46,56 +75,154 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: brev-linux-bin
-          path: brev-linux
+          path: |
+            brev-linux
+            testbins
 
   wsl:
+    needs: linux-baseline
     runs-on: windows-2025
     steps:
+      # Keep LF endings. Otherwise testdata/ and the capture script arrive as
+      # CRLF and break golden files and bash.
+      - name: Disable autocrlf
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Installs Ubuntu-22.04 (image ships WSL2 but no distro), caches the
-      # installer, and provides the `wsl-bash {0}` shell used below.
-      # Pinned: v7.2.0
-      - uses: Vampire/setup-wsl@e707f0b61a07f8ea48a64d83edfcbd4a7af45926 # v7.2.0
+      # windows-2025 ships WSL2 but no distro. This action installs one, caches
+      # the installer, and provides the `wsl-bash {0}` shell used below.
+      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
         with:
-          distribution: Ubuntu-22.04
+          distribution: ${{ env.WSL_DISTRO }}
+          additional-packages: openssh-client
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: brev-linux-bin
           path: artifact
 
-      # Copy the prebuilt static binary into the distro's ext4 (fast exec,
-      # no /mnt 9p penalty). No Go toolchain needed inside WSL.
-      - name: Install binary into the distro
+      # Copy the binaries and source tree into the distro's ext4 filesystem.
+      # That gives fast exec, avoids the slow /mnt 9p mount, and gives real
+      # POSIX permissions for tests that chmod.
+      - name: Install binaries into the distro
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
-          mkdir -p ~/bin
-          cp "$(wslpath '${{ github.workspace }}')/artifact/brev-linux" ~/bin/brev
-          chmod +x ~/bin/brev
+          ws="$(wslpath '${{ github.workspace }}')"
+          mkdir -p ~/bin ~/src
+          cp "$ws/artifact/brev-linux" ~/bin/brev
+          cp -r "$ws/artifact/testbins" ~/testbins
+          chmod +x ~/bin/brev ~/testbins/*.test
+          tar -C "$ws" --exclude=.git --exclude=artifact -cf - . | tar -C ~/src -xf -
           ~/bin/brev --version
 
-      # Only the capture script is read from /mnt (tiny file); outputs are
-      # written to the distro filesystem.
+      - name: WSL environment
+        shell: wsl-bash {0}
+        run: |
+          uname -a
+          cat /proc/version
+          ls -l /proc/sys/fs/binfmt_misc/WSLInterop* 2>&1 || true
+          echo "WSL_DISTRO_NAME=${WSL_DISTRO_NAME:-}"
+          # The CLI derives the Windows home from the first PATH entry that
+          # contains /mnt/c/Users/ (store.GetWSLHostHomeDir).
+          echo "PATH entries under /mnt/c/Users:"
+          echo "$PATH" | tr ':' '\n' | grep '/mnt/c/Users/' || echo "  (none: Windows-side ssh config would not be written)"
+
+      # Run every package's tests inside WSL and report all failures.
+      - name: Unit tests (WSL)
+        shell: wsl-bash {0}
+        run: |
+          set -uo pipefail
+          failed=()
+          while read -r name rel; do
+            echo "::group::$rel"
+            if (cd ~/src/"$rel" && ~/testbins/"$name" -test.count=1); then
+              echo "::endgroup::"
+            else
+              echo "::endgroup::"
+              echo "::error::WSL unit tests failed in $rel"
+              failed+=("$rel")
+            fi
+          done < ~/testbins/manifest.txt
+          if [ ${#failed[@]} -gt 0 ]; then
+            printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
+
+      # Only the capture script comes from the checkout. Outputs go to the
+      # distro filesystem and are copied out afterwards.
       - name: Capture parity outputs (WSL)
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
-          script="$(wslpath '${{ github.workspace }}')/scripts/parity-capture.sh"
-          BREV_BIN=$HOME/bin/brev bash "$script" ~/parity-out/wsl
-
-      - name: Copy captures to workspace for upload
-        shell: pwsh
-        run: |
-          wsl.exe -d Ubuntu-22.04 -- bash -c 'cp -r ~/parity-out/wsl "$(wslpath "$WSL_PARITY_OUT")"'
-        env:
-          WSL_PARITY_OUT: ${{ github.workspace }}\parity-out
+          BREV_BIN=$HOME/bin/brev bash ~/src/scripts/parity-capture.sh ~/parity-out/wsl
+          mkdir -p "$(wslpath '${{ github.workspace }}')/parity-out"
+          cp -r ~/parity-out/wsl "$(wslpath '${{ github.workspace }}')/parity-out/"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: parity-wsl
           path: parity-out/wsl
+
+      # --- Windows-side probes for SSH certs on WSL (informational) ---
+      # Windows VS Code / Cursor use Windows ssh.exe and the Windows ssh
+      # config, so cert auth on WSL needs Windows OpenSSH to:
+      #   1. support `Match exec` and run `wsl.exe` from it, and
+      #   2. accept a private key that WSL wrote under C:\Users\<u>.
+      - name: "Probe: Windows OpenSSH version"
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          Get-Command ssh | Format-List Source, Version
+          ssh -V
+
+      - name: "Probe: Windows ssh Match exec via wsl.exe"
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          # A real connection attempt, not `ssh -G`, so Match exec runs exactly
+          # as it would for VS Code. A matched host connects to a closed local
+          # port ("refused"). An unmatched host fails to resolve its bare alias.
+          $cfg = Join-Path $env:RUNNER_TEMP "probe_ssh_config"
+          @"
+          Match host probe-yes exec "wsl.exe -d $env:WSL_DISTRO -e true"
+            HostName 127.0.0.1
+            Port 9
+          Match host probe-no exec "wsl.exe -d $env:WSL_DISTRO -e false"
+            HostName 127.0.0.1
+            Port 9
+          "@ | Set-Content -Encoding ascii $cfg
+          function Probe($h) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $out = (ssh -F $cfg -o ConnectTimeout=5 -o BatchMode=yes $h exit 2>&1 | Out-String)
+            "$h ($($sw.ElapsedMilliseconds) ms incl. wsl.exe):"
+            $out
+            return $out
+          }
+          $yes = Probe probe-yes
+          $no = Probe probe-no
+          if ($yes -notmatch '127\.0\.0\.1') { throw "Match exec (true) did not match" }
+          if ($no -match '127\.0\.0\.1') { throw "Match exec (false) matched" }
+          "Match exec via wsl.exe works"
+
+      - name: "Probe: WSL-written key accepted by Windows ssh"
+        continue-on-error: true
+        shell: wsl-bash {0}
+        run: |
+          set -euo pipefail
+          winhome="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
+          mkdir -p "$winhome/.brev/probe"
+          key="$winhome/.brev/probe/id_ed25519"
+          rm -f "$key" "$key.pub"
+          ssh-keygen -q -t ed25519 -N '' -f "$key"
+          chmod 600 "$key"
+          echo "wrote $key"
+          # ssh-keygen -y loads the private key with the same permission check
+          # ssh uses for IdentityFile.
+          winkey="$(wslpath -w "$key")"
+          /mnt/c/Windows/System32/OpenSSH/ssh-keygen.exe -y -f "$winkey" > /dev/null
+          echo "Windows ssh-keygen accepted the WSL-written key"
 
   compare:
     needs: [linux-baseline, wsl]
