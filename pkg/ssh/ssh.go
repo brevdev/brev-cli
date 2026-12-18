@@ -15,7 +15,6 @@ package ssh
 
 import (
 	"bytes"
-	"encoding/xml"
 	"fmt"
 	"strconv"
 	"strings"
@@ -85,46 +84,6 @@ type (
 		Writers    []Writer
 		workspaces []entity.WorkspaceWithMeta
 		privateKey string
-	}
-	JetBrainsGatewayConfigStore interface {
-		GetJetBrainsConfigPath() (string, error)
-		GetJetBrainsConfig() (string, error)
-		WriteJetBrainsConfig(config string) error
-		GetPrivateKeyPath() (string, error)
-	}
-	JetBrainsGatewayConfig struct {
-		config *JetbrainsGatewayConfigXML
-		Reader
-		Writer
-		store JetBrainsGatewayConfigStore
-	}
-	JetbrainsGatewayConfigXMLSSHOption struct {
-		Name  string `xml:"name,attr,omitempty"`
-		Value string `xml:"value,attr,omitempty"`
-	}
-	JetbrainsGatewayConfigXMLSSHConfig struct {
-		ID               string                               `xml:"id,attr,omitempty"`
-		CustomName       entity.WorkspaceLocalID              `xml:"customName,attr,omitempty"`
-		NameFormat       string                               `xml:"nameFormat,attr,omitempty"`
-		UseOpenSSHConfig string                               `xml:"useOpenSSHConfig,attr,omitempty"`
-		Host             string                               `xml:"host,attr,omitempty"`
-		Port             string                               `xml:"port,attr,omitempty"`
-		KeyPath          string                               `xml:"keyPath,attr,omitempty"`
-		Username         string                               `xml:"username,attr,omitempty"`
-		ConnectionConfig string                               `xml:"connectionConfig,attr,omitempty"`
-		Options          []JetbrainsGatewayConfigXMLSSHOption `xml:"option,omitempty"`
-	}
-	JetbrainsGatewayConfigXMLConfigs struct {
-		SSHConfigs []JetbrainsGatewayConfigXMLSSHConfig `xml:"sshConfig"`
-	}
-	JetbrainsGatewayConfigXMLComponent struct {
-		Configs JetbrainsGatewayConfigXMLConfigs `xml:"configs"`
-		Name    string                           `xml:"name,attr,omitempty"`
-	}
-
-	JetbrainsGatewayConfigXML struct {
-		XMLName   xml.Name                           `xml:"application"`
-		Component JetbrainsGatewayConfigXMLComponent `xml:"component"`
 	}
 )
 
@@ -213,14 +172,6 @@ func MakeSSHEntry(workspaceIdentifier entity.WorkspaceLocalID, port string, priv
 	}
 
 	return buf.String(), nil
-}
-
-func ParseJetbrainsGatewayXML(config string) (*JetbrainsGatewayConfigXML, error) {
-	var jetbrainsGatewayConfigXML JetbrainsGatewayConfigXML
-	if err := xml.Unmarshal([]byte(config), &jetbrainsGatewayConfigXML); err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	return &jetbrainsGatewayConfigXML, nil
 }
 
 var (
@@ -440,112 +391,4 @@ func (sshConfigurer SSHConfigurer) GetConfiguredWorkspacePort(workspaceIdentifie
 		return "", breverrors.WrapAndTrace(err)
 	}
 	return port, nil
-}
-
-var (
-	_ Reader = &JetBrainsGatewayConfig{}
-	_ Writer = &JetBrainsGatewayConfig{}
-)
-
-func NewJetBrainsGatewayConfig(store JetBrainsGatewayConfigStore) (*JetBrainsGatewayConfig, error) {
-	config, err := store.GetJetBrainsConfig()
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	if config == "" {
-		return &JetBrainsGatewayConfig{
-			config: &JetbrainsGatewayConfigXML{},
-			store:  store,
-		}, nil
-	}
-	jetbrainsGatewayConfigXML, err := ParseJetbrainsGatewayXML(config)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	return &JetBrainsGatewayConfig{
-		config: jetbrainsGatewayConfigXML,
-		store:  store,
-	}, nil
-}
-
-func (jbgc *JetBrainsGatewayConfig) Sync(identifierPortMapping IdentityPortMap) error {
-	brevhosts := jbgc.GetBrevHostValueSet()
-	activeWorkspaces := make(map[entity.WorkspaceLocalID]bool)
-	privateKeyPath, err := jbgc.store.GetPrivateKeyPath()
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-	for key, value := range identifierPortMapping {
-		if !brevhosts[key] {
-			jbgc.config.Component.Configs.SSHConfigs = append(jbgc.config.Component.Configs.SSHConfigs, JetbrainsGatewayConfigXMLSSHConfig{
-				Host:       "localhost",
-				Port:       value,
-				KeyPath:    privateKeyPath,
-				Username:   "brev",
-				CustomName: (key),
-				NameFormat: "CUSTOM",
-				Options: []JetbrainsGatewayConfigXMLSSHOption{
-					{
-						Name:  "CustomName",
-						Value: string(key),
-					},
-				},
-			})
-		}
-		activeWorkspaces[(key)] = true
-	}
-	var sshConfigs []JetbrainsGatewayConfigXMLSSHConfig
-	for _, conf := range jbgc.config.Component.Configs.SSHConfigs {
-		isBrevHost := conf.KeyPath == privateKeyPath
-		isActiveWorkspace := activeWorkspaces[conf.CustomName]
-		if !isBrevHost {
-			sshConfigs = append(sshConfigs, conf)
-		} else if isBrevHost && isActiveWorkspace {
-			sshConfigs = append(sshConfigs, conf)
-		}
-	}
-	jbgc.config.Component.Configs.SSHConfigs = sshConfigs
-	output, err := xml.MarshalIndent(jbgc.config, "", "  ")
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-	err = jbgc.store.WriteJetBrainsConfig(string(output))
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-	return nil
-}
-
-func (jbgc *JetBrainsGatewayConfig) GetBrevPorts() (BrevPorts, error) {
-	ports := make(BrevPorts)
-	for _, sshConf := range jbgc.config.Component.Configs.SSHConfigs {
-		ports[sshConf.Port] = true
-	}
-	return ports, nil
-}
-
-func (jbgc *JetBrainsGatewayConfig) GetBrevHostValueSet() BrevHostValuesSet {
-	brevHostValueSet := make(BrevHostValuesSet)
-	for _, sshConf := range jbgc.config.Component.Configs.SSHConfigs {
-		brevHostValueSet[sshConf.CustomName] = true
-	}
-	return brevHostValueSet
-}
-
-func (jbgc *JetBrainsGatewayConfig) GetConfiguredWorkspacePort(workspaceIdentifier entity.WorkspaceLocalID) (string, error) {
-	// load config from disk
-	config, err := jbgc.store.GetJetBrainsConfig()
-	if err != nil {
-		return "", breverrors.WrapAndTrace(err)
-	}
-	jetbrainsGatewayConfigXML, err := ParseJetbrainsGatewayXML(config)
-	if err != nil {
-		return "", breverrors.WrapAndTrace(err)
-	}
-	for _, sshConf := range jetbrainsGatewayConfigXML.Component.Configs.SSHConfigs {
-		if sshConf.CustomName == workspaceIdentifier {
-			return sshConf.Port, nil
-		}
-	}
-	return "", nil
 }

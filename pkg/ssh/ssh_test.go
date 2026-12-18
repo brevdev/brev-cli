@@ -13,15 +13,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func init() {
-	path := os.Getenv("HOME") + "/.config/Jetbrains/JetBrainsGateway2022.3"
-	// Suppress error by Lint to lower the permission level (os.ModePerm)
-	err := os.MkdirAll(path, os.ModePerm) //nolint:gosec // ok: directory must be world-writable
-	if err != nil {
-		println(err)
-	}
-}
-
 var someWorkspaces = []entity.WorkspaceWithMeta{
 	{
 		WorkspaceMetaData: entity.WorkspaceMetaData{},
@@ -146,12 +137,6 @@ func makeMockSSHStore() (*store.FileStore, error) {
 		return nil, breverrors.WrapAndTrace(err)
 	}
 	return fs, nil
-}
-
-func makeMockJetBrainsGateWayStore() *store.FileStore {
-	mfs := afero.NewMemMapFs()
-	fs := store.NewBasicStore().WithFileSystem(mfs)
-	return fs
 }
 
 func makeTestUserSSHConfigString() (string, error) {
@@ -425,150 +410,4 @@ func TestGetConfigurerWorkspacePortSSHConfig(t *testing.T) {
 	port, err := sshConfigurer.GetConfiguredWorkspacePort(someWorkspaces[0].Workspace.GetLocalIdentifier())
 	assert.Nil(t, err)
 	assert.Equal(t, "2222", port)
-}
-
-func TestNewJetBrainsGateWayConfig(t *testing.T) {
-	mockJetbrainsGatewayStore := makeMockJetBrainsGateWayStore()
-	err := mockJetbrainsGatewayStore.WriteJetBrainsConfig(`<application>
-  <component name="SshConfigs">
-    <configs>
-      <sshConfig host="localhost" id="f72d6499-1376-47df-b274-94de782a7dd2" keyPath="$USER_HOME$/.brev/brev.pem" port="2225" customName="test-manual-install" nameFormat="CUSTOM" username="brev" useOpenSSHConfig="true">
-        <option name="customName" value="test-manual-install" />
-      </sshConfig>
-    </configs>
-  </component>
-</application>
-`)
-	assert.Nil(t, err)
-	jetBrainsGatewayConfig, err := NewJetBrainsGatewayConfig(mockJetbrainsGatewayStore)
-
-	assert.Nil(t, err)
-	assert.NotNil(t, jetBrainsGatewayConfig)
-}
-
-func TestSyncJetBrainsGateWayConfig(t *testing.T) {
-	mockJetbrainsGatewayStore := makeMockJetBrainsGateWayStore()
-	err := mockJetbrainsGatewayStore.WriteJetBrainsConfig(`<application>
-  <component name="SshConfigs">
-    <configs>
-      <sshConfig host="localhost" id="f72d6499-1376-47df-b274-94de782a7dd2" keyPath="bar" port="2225" customName="foo" nameFormat="CUSTOM" username="sfdfls" useOpenSSHConfig="true">
-        <option name="customName" value="foo" />
-      </sshConfig>
-    </configs>
-  </component>
-</application>
-`)
-	assert.Nil(t, err)
-	jetBrainsGatewayConfig, err := NewJetBrainsGatewayConfig(mockJetbrainsGatewayStore)
-	assert.Nil(t, err)
-	assert.NotNil(t, jetBrainsGatewayConfig)
-
-	identityPortMap := make(IdentityPortMap)
-	identityPortMap[someWorkspaces[0].GetLocalIdentifier()] = "2222"
-	err = jetBrainsGatewayConfig.Sync(identityPortMap)
-	assert.Nil(t, err)
-	privatekeypath, err := mockJetbrainsGatewayStore.GetPrivateKeyPath()
-	assert.Nil(t, err)
-	config, err := mockJetbrainsGatewayStore.GetJetBrainsConfig()
-	assert.Nil(t, err)
-	assert.Equal(t, fmt.Sprintf(`<application>
-  <component name="SshConfigs">
-    <configs>
-      <sshConfig id="f72d6499-1376-47df-b274-94de782a7dd2" customName="foo" nameFormat="CUSTOM" useOpenSSHConfig="true" host="localhost" port="2225" keyPath="bar" username="sfdfls">
-        <option name="customName" value="foo"></option>
-      </sshConfig>
-      <sshConfig customName="%[1]s" nameFormat="CUSTOM" host="localhost" port="2222" keyPath="%[2]s" username="brev">
-        <option name="CustomName" value="%[1]s"></option>
-      </sshConfig>
-    </configs>
-  </component>
-</application>`, someWorkspaces[0].GetLocalIdentifier(), privatekeypath), config)
-}
-
-func TestGetBrevPortsJetBrainsGateWayConfig(t *testing.T) {
-	mockJetbrainsGatewayStore := makeMockJetBrainsGateWayStore()
-	err := mockJetbrainsGatewayStore.WriteJetBrainsConfig(fmt.Sprintf(`<application>
-  <component name="SshConfigs">
-    <configs>
-      <sshConfig host="localhost" id="f72d6499-1376-47df-b274-94de782a7dd2" keyPath="$USER_HOME$/.brev/brev.pem" port="2222" customName="%s" nameFormat="CUSTOM" username="brev" useOpenSSHConfig="true">
-        <option name="customName" value="%s" />
-      </sshConfig>
-    </configs>
-  </component>
-</application>
-`, someWorkspaces[0].GetLocalIdentifier(), someWorkspaces[0].GetLocalIdentifier()))
-	assert.Nil(t, err)
-	jetBrainsGatewayConfig, err := NewJetBrainsGatewayConfig(mockJetbrainsGatewayStore)
-	assert.Nil(t, err)
-	assert.NotNil(t, jetBrainsGatewayConfig)
-	ports, err := jetBrainsGatewayConfig.GetBrevPorts()
-	assert.Nil(t, err)
-	assert.True(t, ports["2222"])
-	assert.Equal(t, len(ports), 1)
-}
-
-func TestGetBrevHostValueSetJetBrainsGateWayConfig(t *testing.T) {
-	mockJetbrainsGatewayStore := makeMockJetBrainsGateWayStore()
-	pk, err := mockJetbrainsGatewayStore.GetPrivateKeyPath()
-	assert.Nil(t, err)
-	err = mockJetbrainsGatewayStore.WriteJetBrainsConfig(fmt.Sprintf(`<application>
-  <component name="SshConfigs">
-    <configs>
-      <sshConfig host="localhost" id="f72d6499-1376-47df-b274-94de782a7dd2" keyPath="%s" port="2222" customName="%s" nameFormat="CUSTOM" username="brev" useOpenSSHConfig="true">
-        <option name="customName" value="%s" />
-      </sshConfig>
-    </configs>
-  </component>
-</application>
-`, pk, someWorkspaces[0].GetLocalIdentifier(), someWorkspaces[0].GetLocalIdentifier()))
-	assert.Nil(t, err)
-	jetBrainsGatewayConfig, err := NewJetBrainsGatewayConfig(mockJetbrainsGatewayStore)
-	assert.Nil(t, err)
-	assert.NotNil(t, jetBrainsGatewayConfig)
-	hostValues := jetBrainsGatewayConfig.GetBrevHostValueSet()
-	assert.True(t, hostValues[someWorkspaces[0].GetLocalIdentifier()])
-	assert.Equal(t, len(hostValues), 1)
-}
-
-func TestGetConfiguredWorkspacePortJetBrainsGatewayConfig(t *testing.T) {
-	mockJetbrainsGatewayStore := makeMockJetBrainsGateWayStore()
-	pk, err := mockJetbrainsGatewayStore.GetPrivateKeyPath()
-	assert.Nil(t, err)
-	err = mockJetbrainsGatewayStore.WriteJetBrainsConfig(fmt.Sprintf(`<application>
-  <component name="SshConfigs">
-    <configs>
-      <sshConfig host="localhost" id="f72d6499-1376-47df-b274-94de782a7dd2" keyPath="%s" port="2222" customName="%s" nameFormat="CUSTOM" username="brev" useOpenSSHConfig="true">
-        <option name="customName" value="%s" />
-      </sshConfig>
-    </configs>
-  </component>
-</application>
-`, pk, someWorkspaces[0].GetLocalIdentifier(), someWorkspaces[0].GetLocalIdentifier()))
-	assert.Nil(t, err)
-	jetBrainsGatewayConfig, err := NewJetBrainsGatewayConfig(mockJetbrainsGatewayStore)
-	assert.Nil(t, err)
-	assert.NotNil(t, jetBrainsGatewayConfig)
-	port, err := jetBrainsGatewayConfig.GetConfiguredWorkspacePort(someWorkspaces[0].GetLocalIdentifier())
-	assert.Nil(t, err)
-	assert.Equal(t, port, "2222")
-}
-
-func TestParseJetbrainsGatewayXml(t *testing.T) {
-	mockJetbrainsGatewayStore := makeMockJetBrainsGateWayStore()
-	pk, err := mockJetbrainsGatewayStore.GetPrivateKeyPath()
-	assert.Nil(t, err)
-	xml, err := ParseJetbrainsGatewayXML(fmt.Sprintf(`<application>
-  <component name="SshConfigs">
-    <configs>
-      <sshConfig host="localhost" id="f72d6499-1376-47df-b274-94de782a7dd2" keyPath="%s" port="2222" customName="%s" nameFormat="CUSTOM" username="brev" useOpenSSHConfig="true">
-        <option name="customName" value="%s" />
-      </sshConfig>
-    </configs>
-  </component>
-</application>
-`, pk, someWorkspaces[0].GetLocalIdentifier(), someWorkspaces[0].GetLocalIdentifier()))
-	assert.Nil(t, err)
-	assert.Equal(t, len(xml.Component.Configs.SSHConfigs), 1)
-	assert.Equal(t, someWorkspaces[0].GetLocalIdentifier(), xml.Component.Configs.SSHConfigs[0].CustomName)
-	assert.Equal(t, "2222", xml.Component.Configs.SSHConfigs[0].Port)
 }

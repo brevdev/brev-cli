@@ -2,9 +2,7 @@ package ssh
 
 import (
 	"bytes"
-	"encoding/xml"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -215,10 +213,6 @@ type SSHConfigurerV2Store interface {
 	GetPrivateKeyPath() (string, error)
 	GetUserSSHConfigPath() (string, error)
 	GetBrevSSHConfigPath() (string, error)
-	GetJetBrainsConfigPath() (string, error)
-	GetJetBrainsConfig() (string, error)
-	WriteJetBrainsConfig(config string) error
-	DoesJetbrainsFilePathExist() (bool, error)
 	GetWSLHostUserSSHConfigPath() (string, error)
 	GetWindowsDir() (string, error)
 	WriteBrevSSHConfigWSL(config string) error
@@ -836,101 +830,4 @@ func doesUserSSHConfigIncludeBrevConfig(conf string, brevConfigPath string) bool
 		}
 	}
 	return false
-}
-
-type SSHConfigurerJetBrains struct {
-	store SSHConfigurerV2Store
-}
-
-var _ Config = SSHConfigurerJetBrains{}
-
-func NewSSHConfigurerJetBrains(store SSHConfigurerV2Store) (*SSHConfigurerJetBrains, error) {
-	return &SSHConfigurerJetBrains{
-		store: store,
-	}, nil
-}
-
-func (s SSHConfigurerJetBrains) Update(workspaces []entity.Workspace, _ []ExternalNodeSSHEntry) error {
-	doesJbPathExist, err := s.store.DoesJetbrainsFilePathExist()
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-	if !doesJbPathExist {
-		return nil
-	}
-
-	newConfig, err := s.CreateNewSSHConfig(workspaces)
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-
-	err = s.store.WriteJetBrainsConfig(newConfig)
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-
-	return nil
-}
-
-func (s SSHConfigurerJetBrains) CreateNewSSHConfig(workspaces []entity.Workspace) (string, error) {
-	log.Print("creating new ssh config")
-
-	config := &JetbrainsGatewayConfigXML{
-		Component: JetbrainsGatewayConfigXMLComponent{
-			Name: "SshConfigs",
-		},
-	}
-	for _, w := range workspaces {
-		pk, err := s.store.GetPrivateKeyPath()
-		if err != nil {
-			return "", breverrors.WrapAndTrace(err)
-		}
-		entry := makeJetbrainsConfigEntry(w, pk)
-		config.Component.Configs.SSHConfigs = append(config.Component.Configs.SSHConfigs, entry)
-	}
-	output, err := xml.MarshalIndent(config, "", "  ")
-	if err != nil {
-		return "", breverrors.WrapAndTrace(err)
-	}
-	return string(output), nil
-}
-
-// <application>
-//
-//	  <component name="SshConfigs">
-//	    <configs>
-//	      <sshConfig host="hn"
-//					 id="ee9d8d15-d6cb-43ae-a96b-250caa33c407"
-//					 keyPath="$USER_HOME$/.brev/brev.pem"
-//					 port="22"
-//					 customName="brev@hn"
-//					 nameFormat="CUSTOM"
-//					 username="brev"
-//					 useOpenSSHConfig="true">
-//	        <option name="customName" value="brev@hn" />
-//	      </sshConfig>
-//	    </configs>
-//	  </component>
-//
-// </application>
-func makeJetbrainsConfigEntry(workspace entity.Workspace, privateKeyPath string) JetbrainsGatewayConfigXMLSSHConfig {
-	hostname := workspace.GetSSHHostname()
-	port := workspace.GetSSHPort()
-	// name := workspace.GetLocalIdentifier()
-	return JetbrainsGatewayConfigXMLSSHConfig{
-		Host:     hostname,
-		Port:     fmt.Sprint(port),
-		KeyPath:  privateKeyPath,
-		Username: workspace.GetSSHUser(),
-		// CustomName:       name,
-		NameFormat:       "DESCRIPTIVE",
-		ConnectionConfig: `{"hostKeyVerifier":{"stringHostKeyChecking":"NO"},"serverAliveInterval":30}`,
-		UseOpenSSHConfig: "false",
-		// Options: []JetbrainsGatewayConfigXMLSSHOption{
-		// 	{
-		// 		Name:  "CustomName",
-		// 		Value: string(name),
-		// 	},
-		// },
-	}
 }

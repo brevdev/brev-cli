@@ -188,12 +188,11 @@ smoke-test: ## runs `brev version`
 full-smoke-test: ci fast-build
 	# relocate directories used by cli if they exist
 	[ ! -d ~/.ssh ] || mv ~/.ssh ~/.ssh.bak
-	[ ! -d  ~/.config/Jetbrains ] || mv ~/.config/Jetbrains ~/.config/Jetbrains.bak
 	[ ! -d ~/.brev ] || mv ~/.brev ~/.brev.bak
 
 	# cli user flows to smoke test
 
-	# login, set org, list workspaces, start, stop, start, reset, delete & brev jetbrains
+	# login, set org, list workspaces, start, stop, start, reset, delete
 	./brev login
 	./brev set brev.dev
 	./brev ls
@@ -203,12 +202,9 @@ full-smoke-test: ci fast-build
 	./brev start brevdev/todo-template
 	./brev reset brevdev/todo-template
 	./brev delete brevdev/todo-template
-	sleep 5
-	./brev jetbrains
 
 	# restore directories used by cli
 	[ ! -d ~/.ssh.bak ] || mv ~/.ssh.bak ~/.ssh
-	[ ! -d ~/.config/Jetbrains.bak ] || mv ~/.config/Jetbrains.bak ~/.config/Jetbrains
 	[ ! -d ~/.brev.bak ] || mv ~/.brev.bak ~/.brev
 
 .PHONY: build-linux-amd
