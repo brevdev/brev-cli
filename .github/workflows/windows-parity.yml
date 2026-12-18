@@ -82,6 +82,8 @@ jobs:
   wsl:
     needs: linux-baseline
     runs-on: windows-2025
+    # WSL provisioning can hang (actions/runner-images#14938), so cap the job.
+    timeout-minutes: 45
     steps:
       # Keep LF endings. Otherwise testdata/ and the capture script arrive as
       # CRLF and break golden files and bash.
@@ -90,12 +92,32 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # windows-2025 ships WSL2 but no distro. This action installs one, caches
-      # the installer, and provides the `wsl-bash {0}` shell used below.
-      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
-        with:
-          distribution: ${{ env.WSL_DISTRO }}
-          additional-packages: openssh-client
+      # windows-2025 ships WSL2 but no distro. Import the official Ubuntu WSL
+      # rootfs. This avoids third-party setup actions, which the org's actions
+      # allowlist blocks. The import runs as root, with no first-run user
+      # setup. Steps then run in WSL via scripts/wsl-gh-shell.sh:
+      #   shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
+      - name: Install WSL distro
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          wsl --version
+          $base = 'https://cloud-images.ubuntu.com/wsl/releases/22.04/current'
+          $file = 'ubuntu-jammy-wsl-amd64-wsl.rootfs.tar.gz'
+          $tar = Join-Path $env:RUNNER_TEMP $file
+          Invoke-WebRequest "$base/$file" -OutFile $tar
+          $line = (Invoke-RestMethod "$base/SHA256SUMS") -split "`n" | Where-Object { $_ -like "*$file" }
+          $want = ($line -split '\s+')[0]
+          $got = (Get-FileHash $tar -Algorithm SHA256).Hash.ToLower()
+          if (-not $want -or $want -ne $got) { throw "rootfs checksum mismatch: want '$want' got '$got'" }
+          wsl --import $env:WSL_DISTRO (Join-Path $env:RUNNER_TEMP 'wsl') $tar --version 2
+          if ($LASTEXITCODE) { throw "wsl --import failed ($LASTEXITCODE)" }
+          wsl -d $env:WSL_DISTRO --cd $env:GITHUB_WORKSPACE --exec install -m 0755 scripts/wsl-gh-shell.sh /usr/local/bin/wsl-gh-shell
+          if ($LASTEXITCODE) { throw "installing wsl-gh-shell failed ($LASTEXITCODE)" }
+          wsl -d $env:WSL_DISTRO --exec sh -c "command -v ssh-keygen >/dev/null || (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client)"
+          if ($LASTEXITCODE) { throw "installing openssh-client failed ($LASTEXITCODE)" }
+          wsl -l -v
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -106,7 +128,7 @@ jobs:
       # That gives fast exec, avoids the slow /mnt 9p mount, and gives real
       # POSIX permissions for tests that chmod.
       - name: Install binaries into the distro
-        shell: wsl-bash {0}
+        shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
           set -euo pipefail
           ws="$(wslpath '${{ github.workspace }}')"
@@ -118,7 +140,7 @@ jobs:
           ~/bin/brev --version
 
       - name: WSL environment
-        shell: wsl-bash {0}
+        shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
           uname -a
           cat /proc/version
@@ -131,7 +153,7 @@ jobs:
 
       # Run every package's tests inside WSL and report all failures.
       - name: Unit tests (WSL)
-        shell: wsl-bash {0}
+        shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
           set -uo pipefail
           failed=()
@@ -153,7 +175,7 @@ jobs:
       # Only the capture script comes from the checkout. Outputs go to the
       # distro filesystem and are copied out afterwards.
       - name: Capture parity outputs (WSL)
-        shell: wsl-bash {0}
+        shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
           set -euo pipefail
           BREV_BIN=$HOME/bin/brev bash ~/src/scripts/parity-capture.sh ~/parity-out/wsl
@@ -208,7 +230,7 @@ jobs:
 
       - name: "Probe: WSL-written key accepted by Windows ssh"
         continue-on-error: true
-        shell: wsl-bash {0}
+        shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
           set -euo pipefail
           winhome="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
