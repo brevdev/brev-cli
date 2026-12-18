@@ -152,10 +152,7 @@ Use fake stores for command decisions and local HTTP test servers or mocked
 transports for API requests. Shell unit tests inject SSH execution, refresh,
 and readiness checks so they require no Docker, SSH server, or credentials.
 
-Lifecycle integration tests and a separate Docker SSH smoke test are tracked
-in [BRE2-1783](https://linear.app/nvidia/issue/BRE2-1783/add-cli-lifecycle-integration-tests-and-a-docker-ssh-smoke-test).
-
-## Maintainance
+## Maintenance
 
 Remember to update Go version in [.github/workflows](.github/workflows), [Makefile](Makefile) and [devcontainer.json](.devcontainer/devcontainer.json).
 
