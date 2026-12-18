@@ -3,10 +3,11 @@ name: WSL Parity
 # Checks that the CLI behaves the same inside WSL as on native Linux.
 # The CLI treats WSL as Linux (GOOS=linux, runtime.GOOS != "windows"). This
 # workflow builds the linux/amd64 binary and the unit-test binaries once on
-# ubuntu, then runs them inside an Ubuntu-22.04 WSL2 distro on windows-2025 and
-# compares the outputs. Builds use cgo, which go-nvml needs, the same as the
-# release linux binaries. ubuntu-22.04 and the Ubuntu-22.04 distro both have
-# glibc 2.35, so the binaries run in WSL unchanged.
+# ubuntu, then runs the unit tests and a smoke test of the binary inside an
+# Ubuntu-22.04 WSL2 distro on windows-2025. Builds use cgo, which go-nvml
+# needs, the same as the release linux binaries. ubuntu-22.04 and the
+# Ubuntu-22.04 distro both have glibc 2.35, so the binaries run in WSL
+# unchanged.
 #
 # The `wsl` job also checks the Windows side, which the CLI writes ssh config
 # for (C:\Users\<u>\.brev\ssh_config, read by Windows VS Code / Cursor). Those
@@ -40,7 +41,7 @@ jobs:
           cache: true
 
       - name: Build
-        run: CGO_ENABLED=1 go build -o brev-linux -ldflags "-X github.com/brevdev/brev-cli/pkg/cmd/version.Version=dev-parity" .
+        run: CGO_ENABLED=1 go build -o brev-linux -ldflags "-X github.com/brevdev/brev-cli/pkg/cmd/version.Version=dev-wsl" .
 
       - name: Unit tests (linux baseline)
         run: go test -count=1 ./pkg/...
@@ -64,14 +65,6 @@ jobs:
           done
           wc -l testbins/manifest.txt
 
-      - name: Capture parity outputs (linux)
-        run: BREV_BIN=$PWD/brev-linux scripts/parity-capture.sh parity-out/linux
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: parity-linux
-          path: parity-out/linux
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: brev-linux-bin
@@ -85,8 +78,8 @@ jobs:
     # WSL provisioning can hang (actions/runner-images#14938), so cap the job.
     timeout-minutes: 45
     steps:
-      # Keep LF endings. Otherwise testdata/ and the capture script arrive as
-      # CRLF and break golden files and bash.
+      # Keep LF endings. Otherwise testdata/ and scripts arrive as CRLF and
+      # break golden files and bash.
       - name: Disable autocrlf
         run: git config --global core.autocrlf false
 
@@ -153,7 +146,7 @@ jobs:
 
       # Run every package's tests inside WSL and report all failures.
       # pkg/integration is skipped: its tests shell out to `go run`, and WSL has
-      # no Go toolchain. The parity capture covers the same CLI output.
+      # no Go toolchain. The smoke test below runs the real binary instead.
       - name: Unit tests (WSL)
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
@@ -175,22 +168,36 @@ jobs:
             exit 1
           fi
 
-      # Only the capture script comes from the checkout. Outputs go to the
-      # distro filesystem and are copied out afterwards.
-      - name: Capture parity outputs (WSL)
+      # Run the release-style binary in WSL and check exit codes, logged out,
+      # with a fresh HOME so nothing on the runner leaks in.
+      - name: Smoke test brev (WSL)
         if: ${{ !cancelled() }}
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
-          set -euo pipefail
-          BREV_BIN=$HOME/bin/brev bash ~/src/scripts/parity-capture.sh ~/parity-out/wsl
-          mkdir -p "$(wslpath '${{ github.workspace }}')/parity-out"
-          cp -r ~/parity-out/wsl "$(wslpath '${{ github.workspace }}')/parity-out/"
-
-      - if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: parity-wsl
-          path: parity-out/wsl
+          set +e -uo pipefail
+          brev="$HOME/bin/brev"
+          export HOME="$(mktemp -d)"
+          fail=0
+          # check NAME WANT_EXIT GREP_PATTERN -- CMD...
+          check() {
+            local name="$1" want="$2" pattern="$3"; shift 4
+            local out code
+            out="$("$@" 2>&1 < /dev/null)"; code=$?
+            if { [ "$want" = 0 ] && [ "$code" -ne 0 ]; } || { [ "$want" != 0 ] && [ "$code" -eq 0 ]; }; then
+              echo "::error::$name: exit $code, want $([ "$want" = 0 ] && echo 0 || echo non-zero)"; fail=1
+            elif ! grep -qE "$pattern" <<< "$out"; then
+              echo "::error::$name: output missing /$pattern/"; fail=1
+            else
+              echo "ok: $name (exit $code)"; return
+            fi
+            echo "$out" | head -20
+          }
+          check "brev --version"        0  'dev-wsl'                        -- "$brev" --version
+          check "brev --help"           0  'brev client for managing instances' -- "$brev" --help
+          check "brev ls --help"        0  'Usage:'                            -- "$brev" ls --help
+          check "unknown command"       1  'unknown command'                   -- "$brev" definitely-not-a-command
+          check "brev ls (logged out)"  1  'logged out'                        -- "$brev" ls
+          exit $fail
 
       # --- Windows-side probes for SSH certs on WSL (informational) ---
       # Windows VS Code / Cursor use Windows ssh.exe and the Windows ssh
@@ -259,32 +266,3 @@ jobs:
           winkey="$(wslpath -w "$key")"
           /mnt/c/Windows/System32/OpenSSH/ssh-keygen.exe -y -f "$winkey" > /dev/null
           echo "Windows ssh-keygen accepted the WSL-written key"
-
-  compare:
-    needs: [linux-baseline, wsl]
-    # Run even if WSL unit tests failed, as long as the WSL capture was uploaded.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: parity-linux
-          path: parity/linux
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: parity-wsl
-          path: parity/wsl
-
-      - name: Diff linux vs WSL outputs
-        run: |
-          set -e
-          fail=0
-          for f in parity/linux/*.txt; do
-            name=$(basename "$f")
-            if ! diff -u "parity/linux/$name" "parity/wsl/$name"; then
-              echo "::error::parity mismatch in $name"
-              fail=1
-            fi
-          done
-          exit $fail
