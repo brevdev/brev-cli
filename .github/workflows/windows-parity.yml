@@ -174,30 +174,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
-          set +e -uo pipefail
-          brev="$HOME/bin/brev"
-          export HOME="$(mktemp -d)"
-          fail=0
-          # check NAME WANT_EXIT GREP_PATTERN -- CMD...
-          check() {
-            local name="$1" want="$2" pattern="$3"; shift 4
-            local out code
-            out="$("$@" 2>&1 < /dev/null)"; code=$?
-            if { [ "$want" = 0 ] && [ "$code" -ne 0 ]; } || { [ "$want" != 0 ] && [ "$code" -eq 0 ]; }; then
-              echo "::error::$name: exit $code, want $([ "$want" = 0 ] && echo 0 || echo non-zero)"; fail=1
-            elif ! grep -qE "$pattern" <<< "$out"; then
-              echo "::error::$name: output missing /$pattern/"; fail=1
-            else
-              echo "ok: $name (exit $code)"; return
-            fi
-            echo "$out" | head -20
-          }
-          check "brev --version"        0  'dev-wsl'                        -- "$brev" --version
-          check "brev --help"           0  'brev client for managing instances' -- "$brev" --help
-          check "brev ls --help"        0  'Usage:'                            -- "$brev" ls --help
-          check "unknown command"       1  'unknown command'                   -- "$brev" definitely-not-a-command
-          check "brev ls (logged out)"  1  'logged out'                        -- "$brev" ls
-          exit $fail
+          bash ~/src/scripts/wsl-smoke.sh ~/bin/brev ~/src/scripts/wsl-smoke-cases.txt
 
       # --- Windows-side probes for SSH certs on WSL (informational) ---
       # Windows VS Code / Cursor use Windows ssh.exe and the Windows ssh

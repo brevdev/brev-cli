@@ -1,0 +1,15 @@
+# Smoke cases for scripts/wsl-smoke.sh, run against the brev binary in WSL
+# (logged out, with a fresh HOME).
+#
+# One case per line, fields separated by "|":
+#   name | exit | pattern | args
+#   exit:    0, or nonzero
+#   pattern: extended regex that must appear in combined stdout/stderr
+#   args:    brev arguments, split on whitespace
+# Blank lines and lines starting with # are ignored.
+
+brev --version        | 0       | dev-wsl                            | --version
+brev --help           | 0       | brev client for managing instances | --help
+brev ls --help        | 0       | Usage:                             | ls --help
+unknown command       | nonzero | unknown command                    | definitely-not-a-command
+brev ls (logged out)  | nonzero | logged out                         | ls
