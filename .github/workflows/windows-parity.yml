@@ -144,102 +144,39 @@ jobs:
           echo "PATH entries under /mnt/c/Users:"
           echo "$PATH" | tr ':' '\n' | grep '/mnt/c/Users/' || echo "  (none: Windows-side ssh config would not be written)"
 
-      # Run every package's tests inside WSL and report all failures.
-      # pkg/integration is skipped: its tests shell out to `go run`, and WSL has
-      # no Go toolchain. The smoke test below runs the real binary instead.
+      # The tests themselves live in tests/wsl/; these steps only run them.
+      # Each script takes the binary or paths under test as arguments and can
+      # be run locally (see tests/wsl/README.md).
+
+      # Every package's tests, from the binaries build-linux compiled.
       - name: Unit tests (WSL)
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
-        run: |
-          set -uo pipefail
-          failed=()
-          while read -r name rel; do
-            if [ "$rel" = "pkg/integration" ]; then echo "skip $rel (needs go toolchain)"; continue; fi
-            echo "::group::$rel"
-            if (cd ~/src/"$rel" && ~/testbins/"$name" -test.count=1); then
-              echo "::endgroup::"
-            else
-              echo "::endgroup::"
-              echo "::error::WSL unit tests failed in $rel"
-              failed+=("$rel")
-            fi
-          done < ~/testbins/manifest.txt
-          if [ ${#failed[@]} -gt 0 ]; then
-            printf 'failed: %s\n' "${failed[@]}"
-            exit 1
-          fi
+        run: bash ~/src/tests/wsl/unit-tests.sh ~/testbins ~/src
 
-      # Run the release-style binary in WSL and check exit codes, logged out,
-      # with a fresh HOME so nothing on the runner leaks in.
+      # The release-style binary, logged out, against tests/wsl/smoke-cases.txt.
       - name: Smoke test brev (WSL)
         if: ${{ !cancelled() }}
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
-        run: |
-          bash ~/src/scripts/wsl-smoke.sh ~/bin/brev ~/src/scripts/wsl-smoke-cases.txt
+        run: bash ~/src/tests/wsl/smoke.sh ~/bin/brev ~/src/tests/wsl/smoke-cases.txt
 
-      # --- Windows-side probes for SSH certs on WSL (informational) ---
-      # Windows VS Code / Cursor use Windows ssh.exe and the Windows ssh
-      # config, so cert auth on WSL needs Windows OpenSSH to:
-      #   1. support `Match exec` and run `wsl.exe` from it, and
-      #   2. accept a private key that WSL wrote under C:\Users\<u>.
+      # --- Windows-side prerequisite probes for SSH certs on WSL ---
+      # Informational (continue-on-error). Windows VS Code / Cursor use Windows
+      # ssh.exe and the Windows ssh config. These check prerequisites only; they
+      # don't mint a cert, authenticate with one, or open an editor session.
       - name: "Probe: Windows OpenSSH version"
         if: ${{ !cancelled() }}
         continue-on-error: true
         shell: pwsh
-        run: |
-          Get-Command ssh | Format-List Source, Version
-          ssh -V
+        run: ./tests/wsl/probe-openssh-version.ps1
 
       - name: "Probe: Windows ssh Match exec via wsl.exe"
         if: ${{ !cancelled() }}
         continue-on-error: true
         shell: pwsh
-        run: |
-          # A real connection attempt, not `ssh -G`, so Match exec runs exactly
-          # as it would for VS Code. A matched host connects to a closed local
-          # port ("refused"). An unmatched host fails to resolve its bare alias.
-          $cfg = Join-Path $env:RUNNER_TEMP "probe_ssh_config"
-          @"
-          Match host probe-yes exec "wsl.exe -d $env:WSL_DISTRO -e true"
-            HostName 127.0.0.1
-            Port 9
-          Match host probe-no exec "wsl.exe -d $env:WSL_DISTRO -e false"
-            HostName 127.0.0.1
-            Port 9
-          "@ | Set-Content -Encoding ascii $cfg
-          # Sanity check: wsl.exe itself runs and returns the exit codes.
-          wsl.exe -d $env:WSL_DISTRO -e true; Write-Host "wsl.exe -e true  -> exit $LASTEXITCODE"
-          wsl.exe -d $env:WSL_DISTRO -e false; Write-Host "wsl.exe -e false -> exit $LASTEXITCODE"
-          function Probe($h) {
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            # -vvv shows how ssh runs the Match exec command and its exit status.
-            $out = (ssh -vvv -F $cfg -o ConnectTimeout=5 -o BatchMode=yes $h exit 2>&1 | Out-String)
-            Write-Host "===== $h ($($sw.ElapsedMilliseconds) ms incl. wsl.exe)"
-            Write-Host $out
-            return $out
-          }
-          $yes = Probe probe-yes
-          $no = Probe probe-no
-          if ($yes -notmatch 'Connecting to 127\.0\.0\.1') { throw "Match exec (true) did not match" }
-          if ($no -match 'Connecting to 127\.0\.0\.1') { throw "Match exec (false) matched" }
-          "Match exec via wsl.exe works"
-          # ssh itself exits non-zero (nothing listens on port 9); the probe passed.
-          exit 0
+        run: ./tests/wsl/probe-match-exec.ps1 -Distro $env:WSL_DISTRO
 
-      - name: "Probe: WSL-written key accepted by Windows ssh"
+      - name: "Probe: WSL-written key loaded by Windows ssh"
         if: ${{ !cancelled() }}
         continue-on-error: true
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
-        run: |
-          set -euo pipefail
-          winhome="$(wslpath "$(cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')")"
-          mkdir -p "$winhome/.brev/probe"
-          key="$winhome/.brev/probe/id_ed25519"
-          rm -f "$key" "$key.pub"
-          ssh-keygen -q -t ed25519 -N '' -f "$key"
-          chmod 600 "$key"
-          echo "wrote $key"
-          # ssh-keygen -y loads the private key with the same permission check
-          # ssh uses for IdentityFile.
-          winkey="$(wslpath -w "$key")"
-          /mnt/c/Windows/System32/OpenSSH/ssh-keygen.exe -y -f "$winkey" > /dev/null
-          echo "Windows ssh-keygen accepted the WSL-written key"
+        run: bash ~/src/tests/wsl/probe-wsl-key.sh

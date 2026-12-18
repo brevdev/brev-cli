@@ -1,4 +1,4 @@
-# Smoke cases for scripts/wsl-smoke.sh, run against the brev binary in WSL
+# Smoke cases for tests/wsl/smoke.sh, run against the brev binary in WSL
 # (logged out, with a fresh HOME).
 #
 # One case per line, fields separated by "|":

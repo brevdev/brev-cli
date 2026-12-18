@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Runs smoke cases against a brev binary and reports every failure.
 #
-# Usage: scripts/wsl-smoke.sh BREV_BIN CASES_FILE
-# See scripts/wsl-smoke-cases.txt for the case format. Used by the WSL job in
+# Usage: tests/wsl/smoke.sh BREV_BIN CASES_FILE
+# See tests/wsl/smoke-cases.txt for the case format. Used by the WSL job in
 # .github/workflows/windows-parity.yml, but runs anywhere.
 set -uo pipefail
 
-brev="${1:?usage: wsl-smoke.sh BREV_BIN CASES_FILE}"
-cases="${2:?usage: wsl-smoke.sh BREV_BIN CASES_FILE}"
+brev="${1:?usage: smoke.sh BREV_BIN CASES_FILE}"
+cases="${2:?usage: smoke.sh BREV_BIN CASES_FILE}"
 
 # Run logged out, so nothing from the machine's brev setup leaks in.
 HOME="$(mktemp -d)"
