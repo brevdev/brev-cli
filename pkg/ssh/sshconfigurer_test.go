@@ -96,22 +96,6 @@ func (d DummySSHConfigurerV2Store) GetBrevSSHConfigPath() (string, error) {
 	return "/my/brev/config", nil
 }
 
-func (d DummySSHConfigurerV2Store) GetJetBrainsConfigPath() (string, error) {
-	return "", nil
-}
-
-func (d DummySSHConfigurerV2Store) GetJetBrainsConfig() (string, error) {
-	return "", nil
-}
-
-func (d DummySSHConfigurerV2Store) WriteJetBrainsConfig(_ string) error {
-	return nil
-}
-
-func (d DummySSHConfigurerV2Store) DoesJetbrainsFilePathExist() (bool, error) {
-	return true, nil
-}
-
 func (d DummySSHConfigurerV2Store) GetWindowsDir() (string, error) {
 	return "", nil
 }
@@ -682,19 +666,6 @@ Host testName2-host
 				t.Fatalf("%s", diff)
 			}
 		})
-	}
-}
-
-func TestMakeJetbrainsConfigEntryUsesSSHHostname(t *testing.T) {
-	entry := makeJetbrainsConfigEntry(entity.Workspace{
-		DNS:         "legacy.example.com",
-		SSHHostname: "skybridge.example.com",
-		SSHUser:     "root",
-		SSHPort:     41234,
-	}, "/tmp/brev.pem")
-
-	if entry.Host != "skybridge.example.com" {
-		t.Fatalf("host = %q, want skybridge.example.com", entry.Host)
 	}
 }
 
