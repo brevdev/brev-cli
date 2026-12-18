@@ -30,7 +30,10 @@ env:
   WSL_DISTRO: Ubuntu-22.04
 
 jobs:
-  linux-baseline:
+  # Builds the binaries the wsl job runs. WSL has no Go toolchain, and go-nvml
+  # needs cgo, so they are built here on the release runner (ubuntu-22.04).
+  # Native linux unit tests already run in test.yml.
+  build-linux:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,9 +45,6 @@ jobs:
 
       - name: Build
         run: CGO_ENABLED=1 go build -o brev-linux -ldflags "-X github.com/brevdev/brev-cli/pkg/cmd/version.Version=dev-wsl" .
-
-      - name: Unit tests (linux baseline)
-        run: go test -count=1 ./pkg/...
 
       # Compile each package's tests to a binary so they can run inside
       # WSL without a Go toolchain there. manifest.txt maps each binary to its
@@ -73,7 +73,7 @@ jobs:
             testbins
 
   wsl:
-    needs: linux-baseline
+    needs: build-linux
     runs-on: windows-2025
     # WSL provisioning can hang (actions/runner-images#14938), so cap the job.
     timeout-minutes: 45
