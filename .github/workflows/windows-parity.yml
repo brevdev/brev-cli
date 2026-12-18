@@ -238,6 +238,8 @@ jobs:
           if ($yes -notmatch 'Connecting to 127\.0\.0\.1') { throw "Match exec (true) did not match" }
           if ($no -match 'Connecting to 127\.0\.0\.1') { throw "Match exec (false) matched" }
           "Match exec via wsl.exe works"
+          # ssh itself exits non-zero (nothing listens on port 9); the probe passed.
+          exit 0
 
       - name: "Probe: WSL-written key accepted by Windows ssh"
         if: ${{ !cancelled() }}
