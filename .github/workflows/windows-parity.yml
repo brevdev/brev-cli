@@ -222,17 +222,21 @@ jobs:
             HostName 127.0.0.1
             Port 9
           "@ | Set-Content -Encoding ascii $cfg
+          # Sanity check: wsl.exe itself runs and returns the exit codes.
+          wsl.exe -d $env:WSL_DISTRO -e true; Write-Host "wsl.exe -e true  -> exit $LASTEXITCODE"
+          wsl.exe -d $env:WSL_DISTRO -e false; Write-Host "wsl.exe -e false -> exit $LASTEXITCODE"
           function Probe($h) {
             $sw = [Diagnostics.Stopwatch]::StartNew()
-            $out = (ssh -F $cfg -o ConnectTimeout=5 -o BatchMode=yes $h exit 2>&1 | Out-String)
-            "$h ($($sw.ElapsedMilliseconds) ms incl. wsl.exe):"
-            $out
+            # -vvv shows how ssh runs the Match exec command and its exit status.
+            $out = (ssh -vvv -F $cfg -o ConnectTimeout=5 -o BatchMode=yes $h exit 2>&1 | Out-String)
+            Write-Host "===== $h ($($sw.ElapsedMilliseconds) ms incl. wsl.exe)"
+            Write-Host $out
             return $out
           }
           $yes = Probe probe-yes
           $no = Probe probe-no
-          if ($yes -notmatch '127\.0\.0\.1') { throw "Match exec (true) did not match" }
-          if ($no -match '127\.0\.0\.1') { throw "Match exec (false) matched" }
+          if ($yes -notmatch 'Connecting to 127\.0\.0\.1') { throw "Match exec (true) did not match" }
+          if ($no -match 'Connecting to 127\.0\.0\.1') { throw "Match exec (false) matched" }
           "Match exec via wsl.exe works"
 
       - name: "Probe: WSL-written key accepted by Windows ssh"
