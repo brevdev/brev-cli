@@ -82,7 +82,6 @@ index a33540c..b03d5f2 100644
 @@ -243,6 +244,7 @@ func createCmdTree(cmd *cobra.Command, t *terminal.Terminal, loginCmdStore *stor
         cmd.AddCommand(healthcheck.NewCmdHealthcheck(t, noLoginCmdStore))
 
-        cmd.AddCommand(setupworkspace.NewCmdSetupWorkspace(noLoginCmdStore))
 +       cmd.AddCommand(envsetupNewCMDenvsetup.(t, loginCmdStore))
  }
 

@@ -67,9 +67,6 @@ func (w WorkspaceManager) Start(workspaceID string) error {
 	// the way we change that file with a kubernetes thing -- but we will need to build that magic for this
 
 	// maybe later we need to configure a health check to reboot if it doesn't path (but for now probably ok)
-
-	// see simulate-workspace in the Makefile for some inspiration
-	// e2e test folder setup_test.go to see docker exec being run
 }
 
 func (w WorkspaceManager) Stop(workspaceID string) error {
