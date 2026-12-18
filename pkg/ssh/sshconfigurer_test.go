@@ -1015,7 +1015,9 @@ Host testName1-host
 
 `,
 			windowsSSHConfig: "Include \"C:\\Users\\15854\\.brev\\ssh_config\"\n",
-			windowsBrevSSHConfig: `# included in C:\Users\15854\.brev\ssh_config
+			// Windows ssh.exe reads this one: Windows paths, and no Control*
+			// options (Windows OpenSSH has no connection multiplexing).
+			windowsBrevSSHConfig: `# included in C:\Users\15854\.ssh\config
 Host testName1
   Hostname test1-dns-org.brev.sh
   IdentityFile "C:\Users\15854\.brev\brev.pem"
@@ -1028,9 +1030,6 @@ Host testName1
   AddKeysToAgent yes
   ForwardAgent yes
   RequestTTY yes
-  ControlMaster auto
-  ControlPath ~/.ssh/brev-control-%C
-  ControlPersist 10m
   Port 22
 
 Host testName1-host
@@ -1045,9 +1044,6 @@ Host testName1-host
   AddKeysToAgent yes
   ForwardAgent yes
   RequestTTY yes
-  ControlMaster auto
-  ControlPath ~/.ssh/brev-control-%C
-  ControlPersist 10m
   Port 22
 
 `,
@@ -1119,13 +1115,10 @@ func TestMakeCertMatchEntry_IneligibleWorkspace(t *testing.T) {
 	if got := makeCertMatchEntry(w2, "/home/u/.brev", true); got != "" {
 		t.Errorf("eligible without PortID should produce no Match block, got: %s", got)
 	}
-	// supportsCertHook=false (WSL/Windows config) -> no Match block even when eligible.
-	// The Windows config is consumed by Windows ssh, but the Match exec would
-	// invoke the WSL-Linux brev binary that Windows can't run; certs are deferred
-	// there and work via the POSIX config path inside WSL instead.
+	// supportsCertHook=false -> no Match block even when eligible.
 	w3 := entity.Workspace{ID: "env-1", Name: "n", SSHUser: "u", SSHCertEligible: true, PortID: "p"}
 	if got := makeCertMatchEntry(w3, "/home/u/.brev", false); got != "" {
-		t.Errorf("WSL/Windows config should produce no Match block, got: %s", got)
+		t.Errorf("supportsCertHook=false should produce no Match block, got: %s", got)
 	}
 }
 
@@ -1226,30 +1219,96 @@ func TestSSHCertRequiredTemplateV3_MergesCertIntoMatchBlock(t *testing.T) {
 	}
 }
 
+// recordingWSLStore looks like brev running in WSL: it has a Windows home
+// and records the Windows-side config.
 type recordingWSLStore struct {
 	DummySSHConfigurerV2Store
 	wslWritten bool
+	wslConfig  string
 }
 
-func (r *recordingWSLStore) WriteBrevSSHConfigWSL(_ string) error {
+func (r *recordingWSLStore) GetWindowsDir() (string, error) {
+	return "/mnt/c/Users/u", nil
+}
+
+func (r *recordingWSLStore) GetWSLHostUserSSHConfigPath() (string, error) {
+	return "/mnt/c/Users/u/.ssh/config", nil
+}
+
+func (r *recordingWSLStore) GetBrevCloudflaredBinaryPath() (string, error) {
+	return "/home/u/.brev/cloudflared", nil
+}
+
+func (r *recordingWSLStore) WriteBrevSSHConfigWSL(config string) error {
 	r.wslWritten = true
+	r.wslConfig = config
 	return nil
 }
 
-func TestUpdate_SkipsWSLConfigWhenCertRequired(t *testing.T) {
+func TestUpdate_WritesWSLCertConfigWhenCertRequired(t *testing.T) {
+	orig := isSSHCertRequired
+	isSSHCertRequired = func() bool { return true }
+	t.Cleanup(func() { isSSHCertRequired = orig })
+	useTempWSLDistro(t, "Ubuntu-22.04")
+	useTempBrevSSHConfigLock(t)
+
+	store := &recordingWSLStore{}
+	s := SSHConfigurerV2{store: store}
+	ws := []entity.Workspace{windowsCertWorkspace()}
+	nodes := []ExternalNodeSSHEntry{{Alias: "lab-node", NodeID: "node-1", PortID: "np-1", Hostname: "node.example.com", Port: 22, User: "ubuntu"}}
+	if err := s.Update(ws, nodes); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	if !store.wslWritten {
+		t.Fatal("WriteBrevSSHConfigWSL should be called when certs are required")
+	}
+	got := store.wslConfig
+	for _, want := range []string{
+		"# included in C:\\Users\\u\\.ssh\\config\n",
+		"Match host win-env exec \"wsl.exe -d Ubuntu-22.04 -e " + brevExe(t) + " mint-cert --env env-win ",
+		"--out-key /mnt/c/Users/u/.brev/ssh-certs/env-win\"\n",
+		"  IdentityFile \"C:\\Users\\u\\.brev\\ssh-certs\\env-win\"\n",
+		"Host win-env-host\n",
+		"Match host lab-node exec \"wsl.exe -d Ubuntu-22.04 -e " + brevExe(t) + " mint-cert --node node-1 ",
+		"Host lab-node\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Windows config missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Host win-env\n") {
+		t.Errorf("cert-required mode must not emit a key Host block for an eligible workspace:\n%s", got)
+	}
+	if strings.Contains(got, "ControlMaster") || strings.Contains(got, "ControlPath") || strings.Contains(got, "ControlPersist") {
+		t.Errorf("Windows config must not use connection multiplexing:\n%s", got)
+	}
+}
+
+func TestUpdate_SkipsWSLConfigOutsideWSL(t *testing.T) {
 	orig := isSSHCertRequired
 	isSSHCertRequired = func() bool { return true }
 	t.Cleanup(func() { isSSHCertRequired = orig })
 	useTempBrevSSHConfigLock(t)
 
-	store := &recordingWSLStore{}
+	// DummySSHConfigurerV2Store has no Windows home.
+	store := &noWindowsHomeStore{}
 	s := SSHConfigurerV2{store: store}
-	if err := s.Update(nil, nil); err != nil {
+	if err := s.Update([]entity.Workspace{windowsCertWorkspace()}, nil); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 	if store.wslWritten {
-		t.Error("WriteBrevSSHConfigWSL must not be called when certs are required")
+		t.Error("WriteBrevSSHConfigWSL must not be called without a Windows home")
 	}
+}
+
+type noWindowsHomeStore struct {
+	DummySSHConfigurerV2Store
+	wslWritten bool
+}
+
+func (n *noWindowsHomeStore) WriteBrevSSHConfigWSL(_ string) error {
+	n.wslWritten = true
+	return nil
 }
 
 func TestUpdate_WritesWSLConfigWhenCertNotRequired(t *testing.T) {
