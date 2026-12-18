@@ -3,16 +3,13 @@ package store
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
 	"strings"
 
 	"github.com/brevdev/brev-cli/pkg/auth"
 	"github.com/brevdev/brev-cli/pkg/config"
 	"github.com/brevdev/brev-cli/pkg/entity"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
-	"github.com/brevdev/brev-cli/pkg/uri"
 	resty "github.com/go-resty/resty/v2"
-	"github.com/spf13/afero"
 )
 
 var (
@@ -637,110 +634,6 @@ func (s AuthHTTPStore) ResetWorkspace(workspaceID string) (*entity.Workspace, er
 		return nil, NewHTTPResponseError(res)
 	}
 	return &result, nil
-}
-
-var (
-	workspaceSetupPathPattern = fmt.Sprintf("%s/setup", workspacePathPattern)
-	workspaceSetupPath        = fmt.Sprintf(workspaceSetupPathPattern, fmt.Sprintf("{%s}", workspaceIDParamName))
-)
-
-func (s AuthHTTPStore) GetEnvSetupParams(workspaceID string) (*SetupParamsV0, error) {
-	var result SetupParamsV0
-	res, err := s.authHTTPClient.restyClient.R().
-		SetHeader("Content-Type", "application/json").
-		SetPathParam(workspaceIDParamName, workspaceID).
-		SetResult(&result).
-		Get(workspaceSetupPath)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	if res.IsError() {
-		return nil, NewHTTPResponseError(res)
-	}
-	return &result, nil
-}
-
-type KeyPair struct {
-	PublicKeyData  string `json:"publicKeyData"`
-	PrivateKeyData string `json:"privateKeyData"`
-}
-
-type SetupParamsV0 struct {
-	WorkspaceHost                    uri.Host `json:"workspaceHost"`
-	WorkspacePort                    int      `json:"workspacePort"`
-	WorkspaceBaseRepo                string   `json:"workspaceBaseRepo"`
-	WorkspaceProjectRepo             string   `json:"workspaceProjectRepo"`
-	WorkspaceProjectRepoBranch       string   `json:"workspaceProjectRepoBranch"`
-	WorkspaceApplicationStartScripts []string `json:"workspaceApplicationStartScripts"`
-	WorkspaceUsername                string   `json:"workspaceUsername"`
-	WorkspaceEmail                   string   `json:"workspaceEmail"`
-	WorkspacePassword                string   `json:"workspacePassword"`
-	WorkspaceKeyPair                 *KeyPair `json:"workspaceKeyPair"`
-
-	ProjectSetupScript *string `json:"setupScript"`
-
-	ProjectFolderName    string `json:"projectFolderName"`
-	ProjectBrevPath      string `json:"brevPath"`
-	ProjectSetupExecPath string `json:"projectSetupExecPath"`
-
-	UserBrevPath      string `json:"userBrevPath"`
-	UserSetupExecPath string `json:"userSetupExecPath"`
-
-	ReposV0 entity.ReposV0 `json:"repos"` // the new way to handle repos, user and project should be here
-	ExecsV0 entity.ExecsV0 `json:"execs"` // the new way to handle setup scripts
-
-	ReposV1 entity.ReposV1 `json:"reposV1"`
-	ExecsV1 entity.ExecsV1 `json:"execsV1"`
-
-	IDEConfigs IDEConfigs `json:"ideConfig"`
-
-	DisableSetup bool `json:"disableSetup"`
-}
-
-type (
-	IDEName   string
-	IdeConfig struct {
-		ExtensionIDs []string `json:"extensionIds"`
-	}
-	IDEConfigs map[IDEName]IdeConfig
-)
-
-func (f FileStore) GetSetupParams() (*SetupParamsV0, error) {
-	file, err := f.fs.Open("/etc/meta/setup_v0.json")
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-
-	fileB, err := ioutil.ReadAll(file)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-
-	var sp SetupParamsV0
-	err = json.Unmarshal(fileB, &sp)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-
-	err = file.Close()
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	return &sp, nil
-}
-
-const setupScriptPath = "/etc/setup_script.sh"
-
-func (f FileStore) WriteSetupScript(script string) error {
-	err := afero.WriteFile(f.fs, setupScriptPath, []byte(script), 744) // owner can exec everyone can read
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-	return nil
-}
-
-func (f FileStore) GetSetupScriptPath() string {
-	return setupScriptPath
 }
 
 var (
