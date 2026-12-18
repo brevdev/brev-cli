@@ -152,12 +152,15 @@ jobs:
           echo "$PATH" | tr ':' '\n' | grep '/mnt/c/Users/' || echo "  (none: Windows-side ssh config would not be written)"
 
       # Run every package's tests inside WSL and report all failures.
+      # pkg/integration is skipped: its tests shell out to `go run`, and WSL has
+      # no Go toolchain. The parity capture covers the same CLI output.
       - name: Unit tests (WSL)
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
           set -uo pipefail
           failed=()
           while read -r name rel; do
+            if [ "$rel" = "pkg/integration" ]; then echo "skip $rel (needs go toolchain)"; continue; fi
             echo "::group::$rel"
             if (cd ~/src/"$rel" && ~/testbins/"$name" -test.count=1); then
               echo "::endgroup::"
@@ -175,6 +178,7 @@ jobs:
       # Only the capture script comes from the checkout. Outputs go to the
       # distro filesystem and are copied out afterwards.
       - name: Capture parity outputs (WSL)
+        if: ${{ !cancelled() }}
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
           set -euo pipefail
@@ -182,7 +186,8 @@ jobs:
           mkdir -p "$(wslpath '${{ github.workspace }}')/parity-out"
           cp -r ~/parity-out/wsl "$(wslpath '${{ github.workspace }}')/parity-out/"
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: parity-wsl
           path: parity-out/wsl
@@ -193,6 +198,7 @@ jobs:
       #   1. support `Match exec` and run `wsl.exe` from it, and
       #   2. accept a private key that WSL wrote under C:\Users\<u>.
       - name: "Probe: Windows OpenSSH version"
+        if: ${{ !cancelled() }}
         continue-on-error: true
         shell: pwsh
         run: |
@@ -200,6 +206,7 @@ jobs:
           ssh -V
 
       - name: "Probe: Windows ssh Match exec via wsl.exe"
+        if: ${{ !cancelled() }}
         continue-on-error: true
         shell: pwsh
         run: |
@@ -229,6 +236,7 @@ jobs:
           "Match exec via wsl.exe works"
 
       - name: "Probe: WSL-written key accepted by Windows ssh"
+        if: ${{ !cancelled() }}
         continue-on-error: true
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: |
@@ -248,6 +256,8 @@ jobs:
 
   compare:
     needs: [linux-baseline, wsl]
+    # Run even if WSL unit tests failed, as long as the WSL capture was uploaded.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
