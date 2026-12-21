@@ -72,11 +72,5 @@ func GetSSHConfigs(store SSHConfigurerTaskStore) ([]Config, error) {
 	// 		NewSSHConfigurerServiceMesh(store),
 	// 	}
 	// }
-	jetbrainsConfigurer, err := NewSSHConfigurerJetBrains(store)
-	// add jetbrainsconfigurer to configs if we can, but if we can't that
-	// shouldn't prevent us from setting up the other configs
-	if err == nil && jetbrainsConfigurer != nil {
-		configs = append(configs, jetbrainsConfigurer)
-	}
 	return configs, nil
 }

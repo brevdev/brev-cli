@@ -82,7 +82,6 @@ index a33540c..b03d5f2 100644
 @@ -243,6 +244,7 @@ func createCmdTree(cmd *cobra.Command, t *terminal.Terminal, loginCmdStore *stor
         cmd.AddCommand(healthcheck.NewCmdHealthcheck(t, noLoginCmdStore))
 
-        cmd.AddCommand(setupworkspace.NewCmdSetupWorkspace(noLoginCmdStore))
 +       cmd.AddCommand(envsetupNewCMDenvsetup.(t, loginCmdStore))
  }
 
@@ -135,190 +134,25 @@ make version-bump-major
 ```
 
 
-## e2e tests
+## Tests
 
-e2e tests are tests that spawn a docker container and runs brev setupworkspace
-inside of it.
-
-The can be run with the command
-
-```
-make e2e-test
-```
-
-they are also run with github actions when your commit contains the text `e2e-test`.
-
-its convienent to run the e2e tests on github because you can run them in parallel,
-and they take less time to run than running them sequentially.
-
-### generate workflows for github actions
-
-It takes forever to run these sequentially, so we use github actions to run them in parallel. I tried running them sequentially in github actions, but it timed out.
-to generate the workflows for github actions, run:
-
-```
-make gen-e2e
-```
-
-### configure a runner fo e2e tests
-
-start a workspace using this repo as a base
+Run the test suite with the race detector and coverage:
 
 ```sh
-brev start https://github.com/brevdev/brev-cli -n bcli-runner-0
+make test
 ```
 
-open a shell in your instance
+Run the focused CLI lifecycle unit tests:
 
 ```sh
-brev shell bcli-runner-0
+go test -race ./pkg/cmd/gpucreate ./pkg/cmd/shell ./pkg/cmd/delete
 ```
 
-in this repo in `~/workspace`, run:
+Use fake stores for command decisions and local HTTP test servers or mocked
+transports for API requests. Shell unit tests inject SSH execution, refresh,
+and readiness checks so they require no Docker, SSH server, or credentials.
 
-create `~/workspace/actions-runner` directory, and install actions-runner into
-it
-
-```sh
-mkdir ~/workspace/actions-runner && cd ~/workspace/actions-runner
-curl -o actions-runner-linux-x64-2.294.0.tar.gz -L https://github.com/actions/runner/releases/download/v2.294.0/actions-runner-linux-x64-2.294.0.tar.gz
-tar xzf ./actions-runner-linux-x64-2.294.0.tar.gz
-```
-
-get the configure command and token from from [new linux runner](https://github.com/brevdev/brev-cli/settings/actions/runners/new?arch=x64&os=linux)
-
-```
-./config.sh --url https://github.com/brevdev/brev-cli --token  --unattended
-```
-
-create a systemd service to run the actions runner
-
-switch to root
-
-```sh
-sudo su
-```
-
-```sh
-cat <<EOF > /etc/systemd/system/actions-runner.service
-[Unit]
-Description=github actions runner for brev-cli
-Requires=docker.service
-After=docker.service
-
-[Service]
-ExecStart=/bin/zsh -l -c "cd /home/brev/workspace/actions-runner && ./run.sh"
-Restart=always
-RestartSec=10
-User=brev
-
-[Install]
-WantedBy=multi-user.target
-EOF
-```
-
-optionally switch back to brev user
-
-```sh
-su brev
-```
-
-start and enable the service
-
-```sh
-sudo systemctl start actions-runner.service
-sudo systemctl enable actions-runner.service
-```
-
-view the logs to make sure it is working
-
-```sh
-sudo journalctl -f -xeu actions-runner.service
-```
-
-which should have an output similar to
-
-```
-Aug 05 18:09:57 w8s-ghub-runner-xwdm-brev-new-5ffb99758d-vdjdn bash[441429]: √ Connected to GitHub
-Aug 05 18:09:58 w8s-ghub-runner-xwdm-brev-new-5ffb99758d-vdjdn bash[441429]: Current runner version: '2.294.0'
-Aug 05 18:09:58 w8s-ghub-runner-xwdm-brev-new-5ffb99758d-vdjdn bash[441429]: 2022-08-05 18:09:58Z: Listening for Jobs
-```
-
-log into docker to avoid getting rate limited
-
-```
-docker login
-```
-
-viewing logs on a remote machine
-
-1.  get the ssh host key from the remote machine
-
-```sh
-brev ls
-```
-
-which has an output similar to
-
-```
-λ brev ls
-You have 3 workspaces in Org brev-new
- NAME                      STATUS   URL                                                                 ID
- ghub-runner               RUNNING  ghub-runner-xwdm-brev-new.wgt-us-west-2-test.brev.dev               sl9b6xwdm
- ghub-runner-1             RUNNING  ghub-runner-1-mtpe-brev-new.wgt-us-west-2-test.brev.dev             4rl8nmtpe
- ghub-runner-2             RUNNING  ghub-runner-2-lz9m-brev-new.wgt-us-west-2-test.brev.dev             4tzjilz9m
-
-Connect to running workspace:
-	brev open brev-cli	# brev open <NAME> -> open workspace in preferred editor
-	brev shell brev-cli	# brev shell <NAME> -> ssh into workspace (shortcut)
-	ssh brev-cli-p7gs	# ssh <SSH-NAME> -> ssh directly to workspace
-Or ssh:
-	ssh ghub-runner-xwdm
-	ssh ghub-runner-1-mtpe
-	ssh ghub-runner-2-lz9m
-                                                                                                                                               Py base
-~
-λ
-```
-
-to get the logs from `ghub-runner`, you can use ssh to connect to the workspace,
-run a command, and then send the output back to your local machine.
-
-```sh
-ssh ghub-runner-xwdm sudo journalctl -f  -xeu actions-runner.service
-```
-
-#### debugging notes
-
-when editing the service file, run
-
-```
-sudo systemctl daemon-reload
-sudo systemctl restart actions-runner.service
-sudo journalctl -f -xeu actions-runner.service
-```
-
-to have it take effect
-
-### remove queued jobs from github actions
-
-sometimes, if a runner has not been allocated for a while, there will be a bunch
-of queued jobs. To remove them, set your github token and run:
-
-[create a personal access token](https://github.com/settings/tokens)
-
-```
-export GH_TOKEN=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
-make remove-queued-jobs
-```
-
-## Known issues:
-
-- sometimes github rate limits pulls.
-- on first run, the runner will take a while pulling the workspace image, which
-  causes the e2e tests to fail b/c they will timeout.
-
-## Maintainance
+## Maintenance
 
 Remember to update Go version in [.github/workflows](.github/workflows), [Makefile](Makefile) and [devcontainer.json](.devcontainer/devcontainer.json).
 

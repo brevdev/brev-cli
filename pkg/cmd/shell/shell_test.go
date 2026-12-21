@@ -8,6 +8,7 @@ import (
 	nodev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 
 	"github.com/brevdev/brev-cli/pkg/cmd/util"
+	"github.com/brevdev/brev-cli/pkg/terminal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -118,6 +119,6 @@ func TestConnectWithExistingConfig_DoesNotConnectWithoutBrevEntry(t *testing.T) 
 
 	store := keyOnlyShellStore{privateKeyPath: filepath.Join(dir, ".brev", "brev.pem")}
 
-	assert.False(t, connectWithExistingConfig(store, "nemotron", false))
+	assert.False(t, newShellRunner(terminal.New(), store).connectWithExistingConfig("nemotron", false))
 	assert.NoFileExists(t, connectionsFile, "a name with no Brev entry must not be connected to")
 }
