@@ -467,6 +467,32 @@ func TestWaitForSSHToBeAvailable_ConnectsFirstTryWithBrevEntry(t *testing.T) {
 	assert.Equal(t, "connected", strings.TrimSpace(string(raw)), "ssh must connect exactly once")
 }
 
+func TestWaitForSSHToBeAvailable_SlowConfigLookupDoesNotUseAttemptTimeout(t *testing.T) {
+	dir := t.TempDir()
+	keyStore := brevKeyStore(dir)
+	connectionsFile := filepath.Join(dir, "connections")
+	writeFakeSSH(t, dir, "if [ \"$1\" = \"-G\" ]; then sleep 1; fi\n"+
+		answerBrevConfigLookup(keyStore)+
+		"echo connected >> "+connectionsFile+"\n"+
+		"exit 0\n")
+
+	originalAttemptTimeout := sshAvailabilityAttemptTimeout
+	originalSleep := sshAvailabilityRetrySleep
+	sshAvailabilityAttemptTimeout = 500 * time.Millisecond
+	sshAvailabilityRetrySleep = 0
+	t.Cleanup(func() {
+		sshAvailabilityAttemptTimeout = originalAttemptTimeout
+		sshAvailabilityRetrySleep = originalSleep
+	})
+
+	err := WaitForSSHToBeAvailable(keyStore, "nemotron", spinner.New(spinner.CharSets[9], 100*time.Millisecond), nil)
+
+	require.NoError(t, err, "a slow ssh -G (mint-cert) must not use up the connection attempt's timeout")
+	raw, readErr := os.ReadFile(connectionsFile)
+	require.NoError(t, readErr)
+	assert.Equal(t, "connected", strings.TrimSpace(string(raw)), "ssh must connect on the first attempt")
+}
+
 func TestWaitForSSHToBeAvailable_ReportsSSHConfigStderrWithoutBrevEntry(t *testing.T) {
 	dir := t.TempDir()
 	connectionsFile := filepath.Join(dir, "connections")

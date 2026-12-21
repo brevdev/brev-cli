@@ -54,10 +54,7 @@ func WaitForSSHToBeAvailable(keyStore BrevKeyStore, sshAlias string, s *spinner.
 	s.Start()
 	defer s.Stop()
 	for attempt := 1; ; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), sshAvailabilityAttemptTimeout)
-		out, err := attemptSSH(ctx, keyStore, sshAlias)
-		timedOut := ctx.Err() == context.DeadlineExceeded
-		cancel()
+		out, timedOut, err := attemptSSH(keyStore, sshAlias)
 		if err == nil {
 			return nil
 		}
@@ -109,15 +106,17 @@ func WaitForSSHToBeAvailable(keyStore BrevKeyStore, sshAlias string, s *spinner.
 
 var errNoBrevSSHEntry = errors.New("no Brev SSH config entry")
 
-func attemptSSH(ctx context.Context, keyStore BrevKeyStore, sshAlias string) (string, error) {
-	target, err := resolveSSHTarget(ctx, keyStore, sshAlias)
+func attemptSSH(keyStore BrevKeyStore, sshAlias string) (string, bool, error) {
+	target, err := ResolveSSHTarget(keyStore, sshAlias)
 	if err != nil {
-		return err.Error(), err
+		return err.Error(), false, err
 	}
 	if !target.FromBrevConfig {
-		return target.Stderr, errNoBrevSSHEntry
+		return target.Stderr, false, errNoBrevSSHEntry
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), sshAvailabilityAttemptTimeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "ssh",
 		"-T",
 		"-o", fmt.Sprintf("ConnectTimeout=%d", sshAvailabilityConnectTimeoutSeconds),
@@ -131,7 +130,7 @@ func attemptSSH(ctx context.Context, keyStore BrevKeyStore, sshAlias string) (st
 	)
 	cmd.WaitDelay = sshAvailabilityWaitDelay
 	out, err := cmd.CombinedOutput()
-	return string(out), breverrors.WrapAndTrace(err)
+	return string(out), ctx.Err() == context.DeadlineExceeded, breverrors.WrapAndTrace(err)
 }
 
 func sshAliasUnresolved(stdErr string) bool {
