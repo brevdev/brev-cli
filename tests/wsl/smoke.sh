@@ -9,9 +9,10 @@ set -uo pipefail
 brev="${1:?usage: smoke.sh BREV_BIN CASES_FILE}"
 cases="${2:?usage: smoke.sh BREV_BIN CASES_FILE}"
 
-# Run logged out, so nothing from the machine's brev setup leaks in.
+# Isolate both saved credentials and environment-based authentication.
 HOME="$(mktemp -d)"
 export HOME
+unset BREV_API_KEY
 trap 'rm -rf "$HOME"' EXIT
 
 trim() {
