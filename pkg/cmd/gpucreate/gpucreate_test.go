@@ -51,6 +51,7 @@ type MockGPUCreateStore struct {
 	DeletedWorkspaceIDs       []string
 	FetchedLifeCycleScriptIDs []string
 	AllInstanceTypes          *gpusearch.AllInstanceTypesResponse // Replaces the default org instance-type listing when set
+	InstanceTypes             *gpusearch.InstanceTypesResponse
 }
 
 func NewMockGPUCreateStore() *MockGPUCreateStore {
@@ -153,6 +154,9 @@ func (m *MockGPUCreateStore) RedeemCouponCode(organizationID string, code string
 }
 
 func (m *MockGPUCreateStore) GetInstanceTypes(_ bool) (*gpusearch.InstanceTypesResponse, error) {
+	if m.InstanceTypes != nil {
+		return m.InstanceTypes, nil
+	}
 	// Return a default set of instance types for testing
 	return &gpusearch.InstanceTypesResponse{
 		Items: []gpusearch.InstanceType{
@@ -900,6 +904,70 @@ func TestGetFilteredInstanceTypesNoMatch(t *testing.T) {
 	specs, err := getFilteredInstanceTypes(mock, &searchFilterFlags{gpuName: "H100"})
 	assert.NoError(t, err)
 	assert.Len(t, specs, 0)
+}
+
+func TestApplyMinDisk(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.InstanceTypes = &gpusearch.InstanceTypesResponse{
+		Items: []gpusearch.InstanceType{
+			{Type: "flex", SupportedStorage: []gpusearch.Storage{{MinSize: "120GiB", MaxSize: "2000GiB"}}},
+			{Type: "fixed", SupportedStorage: []gpusearch.Storage{{Size: "256GiB"}}},
+			{Type: "nodisk"},
+		},
+	}
+
+	tests := []struct {
+		name    string
+		spec    InstanceSpec
+		minDisk float64
+		want    float64
+		wantErr bool
+	}{
+		{"flexible in range uses requested size", InstanceSpec{Type: "flex"}, 500, 500, false},
+		{"below flexible min uses min", InstanceSpec{Type: "flex"}, 50, 120, false},
+		{"above flexible max errors", InstanceSpec{Type: "flex"}, 5000, 0, true},
+		{"fixed disk large enough uses fixed size", InstanceSpec{Type: "fixed"}, 200, 256, false},
+		{"fixed disk too small errors", InstanceSpec{Type: "fixed"}, 500, 0, true},
+		{"stdin disk already large enough is kept", InstanceSpec{Type: "flex", DiskGB: 800}, 500, 800, false},
+		{"stdin disk too small is raised", InstanceSpec{Type: "flex", DiskGB: 200}, 500, 500, false},
+		{"type without disk info is left as-is", InstanceSpec{Type: "nodisk"}, 500, 0, false},
+		{"unknown type is left as-is", InstanceSpec{Type: "unknown"}, 500, 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			specs, err := applyMinDisk(mock, []InstanceSpec{tt.spec}, tt.minDisk)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, specs[0].DiskGB)
+		})
+	}
+}
+
+func TestApplyMinDiskSkipsUnsupportedTypes(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.InstanceTypes = &gpusearch.InstanceTypesResponse{
+		Items: []gpusearch.InstanceType{
+			{Type: "flex", SupportedStorage: []gpusearch.Storage{{MinSize: "120GiB", MaxSize: "2000GiB"}}},
+			{Type: "fixed", SupportedStorage: []gpusearch.Storage{{Size: "256GiB"}}},
+		},
+	}
+
+	t.Run("skips type that cannot fit and keeps the rest", func(t *testing.T) {
+		specs, err := applyMinDisk(mock, []InstanceSpec{{Type: "fixed"}, {Type: "flex"}}, 500)
+		require.NoError(t, err)
+		require.Len(t, specs, 1)
+		assert.Equal(t, "flex", specs[0].Type)
+		assert.Equal(t, 500.0, specs[0].DiskGB)
+	})
+
+	t.Run("errors when no type can fit", func(t *testing.T) {
+		_, err := applyMinDisk(mock, []InstanceSpec{{Type: "fixed"}}, 500)
+		assert.Error(t, err)
+	})
 }
 
 // TestParseTableInput covers both `brev search` table shapes (GPU and CPU).

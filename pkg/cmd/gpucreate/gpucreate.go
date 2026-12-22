@@ -660,7 +660,54 @@ func resolveInstanceTypes(cmd *cobra.Command, gpuCreateStore GPUCreateStore, opt
 		return filtered, nil
 	}
 
+	if filters.minDisk > 0 {
+		return applyMinDisk(gpuCreateStore, types, filters.minDisk)
+	}
+
 	return types, nil
+}
+
+func applyMinDisk(s GPUCreateStore, types []InstanceSpec, minDisk float64) ([]InstanceSpec, error) {
+	response, err := s.GetInstanceTypes(true)
+	if err != nil {
+		return nil, breverrors.WrapAndTrace(err)
+	}
+	if response == nil {
+		return types, nil
+	}
+
+	disks := make(map[string]gpusearch.GPUInstanceInfo)
+	for _, inst := range gpusearch.ProcessInstances(response.Items) {
+		disks[inst.Type] = inst
+	}
+
+	kept := make([]InstanceSpec, 0, len(types))
+	reason := ""
+	for _, spec := range types {
+		inst, ok := disks[spec.Type]
+		if ok && inst.DiskMax != 0 && spec.DiskGB < minDisk {
+			if minDisk > inst.DiskMax {
+				if len(types) > 1 {
+					fmt.Fprintf(os.Stderr, "warning: %s supports at most %.0fGB disk, cannot apply --min-disk %.0f; skipping\n", spec.Type, inst.DiskMax, minDisk)
+				} else {
+					reason = fmt.Sprintf("%s supports at most %.0fGB disk, but --min-disk %.0f was requested", spec.Type, inst.DiskMax, minDisk)
+				}
+				continue
+			}
+			spec.DiskGB = max(minDisk, inst.DiskMin)
+		}
+		kept = append(kept, spec)
+	}
+
+	if len(kept) == 0 {
+		if reason == "" {
+			reason = fmt.Sprintf("none of the specified instance types support a %.0fGB disk", minDisk)
+		}
+		return nil, breverrors.NewValidationError(fmt.Sprintf(
+			"%s. Try 'brev search --min-disk %.0f' to see available options", reason, minDisk))
+	}
+
+	return kept, nil
 }
 
 // parseStartupScript parses the startup script from a string or file path
