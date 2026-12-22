@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -241,6 +242,34 @@ func mustGen(t *testing.T) ([]byte, string) {
 func testHomeDir(t *testing.T) *user.User {
 	t.Helper()
 	return &user.User{HomeDir: t.TempDir()}
+}
+
+func TestCertAuthorityPrincipal(t *testing.T) {
+	const valid = "aZ09_.-"
+	principal, err := CertAuthorityPrincipal(valid, valid)
+	if err != nil || principal != "brev:v1:vm:aZ09_.-:login:aZ09_.-" {
+		t.Fatalf("unexpected principal %q, error: %v", principal, err)
+	}
+	for _, invalid := range []string{"", "bad\"value", "bad\nvalue", "bad\rvalue", "bad\tvalue", "bad value", "bad,value", "bad:value", "bad\\value", "*", "?", "!ubuntu", "üser", "bad\x00value"} {
+		for _, field := range []string{"node", "user"} {
+			t.Run(fmt.Sprintf("%s/%q", field, invalid), func(t *testing.T) {
+				nodeID, linuxUser := valid, valid
+				if field == "node" {
+					nodeID = invalid
+				} else {
+					linuxUser = invalid
+				}
+				principal, err := CertAuthorityPrincipal(nodeID, linuxUser)
+				if err == nil || principal != "" {
+					t.Fatalf("expected empty principal and error, got %q, %v", principal, err)
+				}
+				removed, err := RemoveCertAuthorityLine(t.TempDir(), nodeID, linuxUser)
+				if err == nil || removed {
+					t.Fatalf("expected removal to reject invalid principal, got removed=%v, error=%v", removed, err)
+				}
+			})
+		}
+	}
 }
 
 func Test_RemoveCertAuthorityLine_RemovesMatchingLine(t *testing.T) {

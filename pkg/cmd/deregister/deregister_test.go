@@ -496,7 +496,11 @@ func seedCertAuthorityUser(t *testing.T, nodeID string) *user.User {
 	if err := os.MkdirAll(sshDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	line := fmt.Sprintf("cert-authority,principals=%q ssh-ed25519 TESTCA", sshcert.CertAuthorityPrincipal(nodeID, u.Username))
+	principal, err := sshcert.CertAuthorityPrincipal(nodeID, u.Username)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf("cert-authority,principals=%q ssh-ed25519 TESTCA", principal)
 	if err := os.WriteFile(filepath.Join(sshDir, "authorized_keys"), []byte(line+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
