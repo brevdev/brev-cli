@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"unicode/utf16"
 
 	"github.com/alessio/shellescape"
 	"github.com/brevdev/brev-cli/pkg/analytics"
@@ -37,9 +39,137 @@ var (
 	collapseHyphensRe  = regexp.MustCompile(`-{2,}`)
 )
 
-const (
-	WindowsSupport = false // cannot execute mint-cert on Windows
-)
+// sshClientTarget describes the ssh client that reads a generated config.
+//
+// The Linux client (on Linux, macOS, or inside WSL) uses paths and commands
+// as they are. The Windows client is Windows ssh.exe, which Windows VS Code
+// and Cursor use when brev runs in WSL. It reads the config brev writes under
+// C:\Users\<u>\.brev, needs Windows paths, and can only reach Linux helpers
+// (brev mint-cert, cloudflared) through wsl.exe.
+type sshClientTarget struct {
+	windows bool
+	// wslDistro is the WSL distro brev runs in, passed to wsl.exe -d. Empty
+	// uses wsl.exe's default distro.
+	wslDistro string
+}
+
+var linuxSSHClient = sshClientTarget{}
+
+func windowsSSHClient(wslDistro string) sshClientTarget {
+	return sshClientTarget{windows: true, wslDistro: wslDistro}
+}
+
+// wslDistroName is the distro brev is running in, when it runs in WSL.
+var wslDistroName = func() string { return os.Getenv("WSL_DISTRO_NAME") }
+
+// filePath renders a path, as seen from Linux/WSL, for the client.
+func (t sshClientTarget) filePath(p string) string {
+	if t.windows {
+		return toWindowsPath(p)
+	}
+	return p
+}
+
+// command renders argv, which must run in Linux/WSL, as a command line the
+// client can run (in Match exec or ProxyCommand).
+func (t sshClientTarget) command(argv []string) string {
+	if !t.windows {
+		return shellescape.QuoteCommand(argv)
+	}
+	return windowsCommandLine(t.wslCommand(argv))
+}
+
+func (t sshClientTarget) wslCommand(argv []string) []string {
+	wsl := []string{"wsl.exe"}
+	if t.wslDistro != "" {
+		wsl = append(wsl, "-d", t.wslDistro)
+	}
+	wsl = append(wsl, "-e")
+	return append(wsl, argv...)
+}
+
+// matchCommand keeps nested quotes out of Match exec: older Windows OpenSSH
+// tokenizers terminate the condition at an escaped double quote. PowerShell's
+// EncodedCommand carries literal arguments without nested SSH config quoting.
+// ProxyCommand still uses command directly to preserve its byte streams.
+func (t sshClientTarget) matchCommand(argv []string) string {
+	command := t.command(argv)
+	if !t.windows || !strings.Contains(command, `"`) {
+		return command
+	}
+	args := t.wslCommand(argv)
+	for i, arg := range args {
+		args[i] = "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+	}
+	script := "& " + strings.Join(args, " ") + "; exit $LASTEXITCODE"
+	encoded := make([]byte, 0, 2*len(script))
+	for _, ch := range utf16.Encode([]rune(script)) {
+		encoded = append(encoded, byte(ch), byte(ch>>8))
+	}
+	return "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(encoded)
+}
+
+// finalize adjusts a rendered config entry for the client. Windows OpenSSH
+// doesn't support connection multiplexing, so the Control* options are
+// dropped there.
+func (t sshClientTarget) finalize(entry string) string {
+	if !t.windows {
+		return entry
+	}
+	lines := strings.SplitAfter(entry, "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "ControlMaster ") ||
+			strings.HasPrefix(trimmed, "ControlPath ") ||
+			strings.HasPrefix(trimmed, "ControlPersist ") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "")
+}
+
+// windowsCommandLine joins args into one Windows command line, quoting each
+// arg so CommandLineToArgvW (which wsl.exe uses) splits it back unchanged.
+// Match exec also passes through cmd.exe, so shell metacharacters need quotes.
+func windowsCommandLine(args []string) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = windowsQuoteArg(a)
+	}
+	return strings.Join(quoted, " ")
+}
+
+func windowsQuoteArg(a string) string {
+	if a != "" && !strings.ContainsAny(a, " \t\"&|<>()^") {
+		return a
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	backslashes := 0
+	for _, r := range a {
+		switch r {
+		case '\\':
+			backslashes++
+		case '"':
+			// Backslashes before a quote must be doubled, plus one to escape it.
+			b.WriteString(strings.Repeat(`\`, 2*backslashes+1))
+			backslashes = 0
+			b.WriteRune(r)
+			continue
+		default:
+			b.WriteString(strings.Repeat(`\`, backslashes))
+			backslashes = 0
+			b.WriteRune(r)
+			continue
+		}
+	}
+	// Backslashes before the closing quote must be doubled.
+	b.WriteString(strings.Repeat(`\`, 2*backslashes))
+	b.WriteByte('"')
+	return b.String()
+}
 
 // SanitizeNodeName converts a node display name into a valid SSH Host alias.
 func SanitizeNodeName(name string) string {
@@ -90,12 +220,18 @@ type externalNodeSSHConfigEntry struct {
 }
 
 func makeSSHConfigEntryForNode(node ExternalNodeSSHEntry, privateKeyPath string, certRequired bool, brevDir string) (string, error) {
+	return makeSSHConfigEntryForNodeFor(linuxSSHClient, node, privateKeyPath, certRequired, brevDir)
+}
+
+// makeSSHConfigEntryForNodeFor renders a node entry for client t. Paths are
+// given as seen from Linux/WSL.
+func makeSSHConfigEntryForNodeFor(t sshClientTarget, node ExternalNodeSSHEntry, privateKeyPath string, certRequired bool, brevDir string) (string, error) {
 	hostEntry := externalNodeSSHConfigEntry{
 		Alias:        node.Alias,
 		Hostname:     node.Hostname,
 		User:         node.User,
 		Port:         node.Port,
-		IdentityFile: "\"" + privateKeyPath + "\"",
+		IdentityFile: "\"" + t.filePath(privateKeyPath) + "\"",
 	}
 	hostTmpl, err := template.New(node.Alias).Parse(SSHConfigEntryTemplateNode)
 	if err != nil {
@@ -113,8 +249,8 @@ func makeSSHConfigEntryForNode(node ExternalNodeSSHEntry, privateKeyPath string,
 			Hostname:     node.Hostname,
 			User:         node.User,
 			Port:         node.Port,
-			IdentityFile: "\"" + certKeyPath + "\"",
-			ExecCommand:  strconv.Quote(makeMintCertExecCommandForNode(node.NodeID, node.PortID, node.User, certKeyPath)),
+			IdentityFile: "\"" + t.filePath(certKeyPath) + "\"",
+			ExecCommand:  strconv.Quote(t.matchCommand(mintCertArgv("--node", node.NodeID, node.PortID, node.User, certKeyPath))),
 		}
 		certTmpl, err := template.New(node.Alias).Parse(SSHCertRequiredTemplateNode)
 		if err != nil {
@@ -124,10 +260,10 @@ func makeSSHConfigEntryForNode(node ExternalNodeSSHEntry, privateKeyPath string,
 		if err != nil {
 			return "", breverrors.WrapAndTrace(err)
 		}
-		return certVal + hostVal, nil
+		return t.finalize(certVal + hostVal), nil
 	}
 
-	return hostVal, nil
+	return t.finalize(hostVal), nil
 }
 
 type ConfigUpdaterStore interface {
@@ -233,13 +369,20 @@ func NewSSHConfigurerV2(store SSHConfigurerV2Store) *SSHConfigurerV2 {
 }
 
 func (s SSHConfigurerV2) Update(workspaces []entity.Workspace, nodes []ExternalNodeSSHEntry) error {
-	newConfig, err := s.CreateNewSSHConfig(workspaces, nodes)
+	// call flag once to avoid calling once per env
+	certRequired := isSSHCertRequired()
+	newConfig, err := s.createNewSSHConfig(workspaces, nodes, certRequired)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 
+	wslWritten := false
 	err = s.withBrevSSHConfigLock(func() error {
-		return breverrors.WrapAndTrace(s.store.WriteBrevSSHConfig(newConfig))
+		if err := s.store.WriteBrevSSHConfig(newConfig); err != nil {
+			return breverrors.WrapAndTrace(err)
+		}
+		wslWritten = s.writeWSLConfig(workspaces, nodes, certRequired)
+		return nil
 	})
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
@@ -250,56 +393,90 @@ func (s SSHConfigurerV2) Update(workspaces []entity.Workspace, nodes []ExternalN
 		return breverrors.WrapAndTrace(err)
 	}
 
-	// WSL/Windows config can't use certs because Match exec needs Linux Brev
-	// binary. Windows-native ssh will require Users manage keys
-	if isSSHCertRequired() {
-		return nil
-	}
-
-	// try to write wsl config
-	wslConfig, err := s.CreateWSLConfig(workspaces)
-	if err != nil {
-		return nil // not a fatal error // todo update sentry
-	}
-	err = s.store.WriteBrevSSHConfigWSL(wslConfig)
-	if err != nil {
-		return nil // not a fatal error // todo update sentry
-	}
-
-	err = s.EnsureWSLConfigHasInclude()
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
+	if wslWritten {
+		err = s.EnsureWSLConfigHasInclude()
+		if err != nil {
+			return breverrors.WrapAndTrace(err)
+		}
 	}
 
 	return nil
 }
 
-func (s SSHConfigurerV2) CreateWSLConfig(workspaces []entity.Workspace) (string, error) {
-	configPath, err := s.store.GetWSLHostBrevSSHConfigPath()
+// writeWSLConfig writes the Windows-side config when brev runs in WSL, so
+// Windows ssh.exe (Windows VS Code / Cursor) can reach the same aliases. It
+// rewrites the whole file every time, so no stale entries survive. Outside
+// WSL there's no Windows home and nothing is written. Failures aren't fatal:
+// the Linux config is what brev itself uses.
+func (s SSHConfigurerV2) writeWSLConfig(workspaces []entity.Workspace, nodes []ExternalNodeSSHEntry, certRequired bool) bool {
+	wslConfig, err := s.createWSLConfig(workspaces, nodes, certRequired)
+	if err != nil {
+		return false // not in WSL, or no Windows home
+	}
+	if err := s.store.WriteBrevSSHConfigWSL(wslConfig); err != nil {
+		return false
+	}
+	return true
+}
+
+// CreateWSLConfig renders the Windows-side config for Windows ssh.exe. Cert
+// entries run `brev mint-cert` inside WSL through wsl.exe and write the key
+// and cert under the Windows home, where Windows ssh can read them.
+func (s SSHConfigurerV2) CreateWSLConfig(workspaces []entity.Workspace, nodes []ExternalNodeSSHEntry) (string, error) {
+	return s.createWSLConfig(workspaces, nodes, isSSHCertRequired())
+}
+
+func (s SSHConfigurerV2) createWSLConfig(workspaces []entity.Workspace, nodes []ExternalNodeSSHEntry, certRequired bool) (string, error) {
+	userConfigPath, err := s.store.GetWSLHostUserSSHConfigPath()
 	if err != nil {
 		return "", breverrors.WrapAndTrace(err)
 	}
 
-	homedir, err := s.store.GetWindowsDir()
+	pkPath, cloudflaredBinaryPath, err := s.wslKeyAndCloudflaredPaths()
 	if err != nil {
 		return "", breverrors.WrapAndTrace(err)
 	}
 
-	pkpath := files.GetSSHPrivateKeyPath(homedir)
-
-	cloudflaredBinaryPath, err := s.store.GetBrevCloudflaredBinaryPath()
+	t := windowsSSHClient(wslDistroName())
+	sshConfig, err := makeNewSSHConfigFor(t, t.filePath(userConfigPath), workspaces, pkPath, cloudflaredBinaryPath, true, certRequired)
 	if err != nil {
 		return "", breverrors.WrapAndTrace(err)
 	}
 
-	sshConfig, err := makeNewSSHConfig(toWindowsPath(configPath), workspaces, toWindowsPath(pkpath), toWindowsPath(cloudflaredBinaryPath), WindowsSupport, WindowsSupport)
-	if err != nil {
-		return "", breverrors.WrapAndTrace(err)
+	brevDir := filepath.Dir(pkPath)
+	for _, node := range nodes {
+		entry, err := makeSSHConfigEntryForNodeFor(t, node, pkPath, certRequired, brevDir)
+		if err != nil {
+			return "", breverrors.WrapAndTrace(err)
+		}
+		sshConfig += entry
 	}
 	return sshConfig, nil
 }
 
+// wslKeyAndCloudflaredPaths returns, as seen from WSL, the brev key under the
+// Windows home and the cloudflared binary inside WSL (which Windows ssh runs
+// through wsl.exe).
+func (s SSHConfigurerV2) wslKeyAndCloudflaredPaths() (string, string, error) {
+	homedir, err := s.store.GetWindowsDir()
+	if err != nil {
+		return "", "", breverrors.WrapAndTrace(err)
+	}
+	if homedir == "" {
+		return "", "", breverrors.New("no Windows home directory")
+	}
+	cloudflaredBinaryPath, err := s.store.GetBrevCloudflaredBinaryPath()
+	if err != nil {
+		return "", "", breverrors.WrapAndTrace(err)
+	}
+	return files.GetSSHPrivateKeyPath(homedir), cloudflaredBinaryPath, nil
+}
+
 func (s SSHConfigurerV2) CreateNewSSHConfig(workspaces []entity.Workspace, nodes []ExternalNodeSSHEntry) (string, error) {
+	return s.createNewSSHConfig(workspaces, nodes, isSSHCertRequired())
+}
+
+func (s SSHConfigurerV2) createNewSSHConfig(workspaces []entity.Workspace, nodes []ExternalNodeSSHEntry, certRequired bool) (string, error) {
 	configPath, err := s.store.GetUserSSHConfigPath()
 	if err != nil {
 		return "", breverrors.WrapAndTrace(err)
@@ -315,8 +492,6 @@ func (s SSHConfigurerV2) CreateNewSSHConfig(workspaces []entity.Workspace, nodes
 		return "", breverrors.WrapAndTrace(err)
 	}
 
-	// call flag once to avoid calling once per env
-	certRequired := isSSHCertRequired()
 	sshConfig, err := makeNewSSHConfig(configPath, workspaces, pkPath, cloudflaredBinaryPath, true, certRequired)
 	if err != nil {
 		return "", breverrors.WrapAndTrace(err)
@@ -344,19 +519,24 @@ func (s SSHConfigurerV2) UpsertWorkspace(workspace entity.Workspace) error {
 		return breverrors.WrapAndTrace(err)
 	}
 	certRequired := isSSHCertRequired()
-	entry, err := makeSSHConfigEntryV2(workspace, pkPath, cloudflaredBinaryPath, true, certRequired)
+	entry, err := makeSSHConfigEntryV2For(linuxSSHClient, workspace, pkPath, cloudflaredBinaryPath, true, certRequired)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 
 	alias := string(workspace.GetLocalIdentifier())
+	aliases := []string{alias, fmt.Sprintf("%s-host", alias)}
 	err = s.withBrevSSHConfigLock(func() error {
 		existing, err := s.readBrevSSHConfig()
 		if err != nil {
 			return breverrors.WrapAndTrace(err)
 		}
-		newConfig := upsertSSHEntry(existing, entry, []string{alias, fmt.Sprintf("%s-host", alias)})
-		return breverrors.WrapAndTrace(s.store.WriteBrevSSHConfig(newConfig))
+		newConfig := upsertSSHEntry(existing, entry, aliases)
+		if err := s.store.WriteBrevSSHConfig(newConfig); err != nil {
+			return breverrors.WrapAndTrace(err)
+		}
+		s.upsertWSLWorkspace(workspace, aliases, certRequired)
+		return nil
 	})
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
@@ -366,6 +546,31 @@ func (s SSHConfigurerV2) UpsertWorkspace(workspace entity.Workspace) error {
 		return breverrors.WrapAndTrace(err)
 	}
 	return nil
+}
+
+// upsertWSLWorkspace updates one workspace in the Windows-side config, if
+// Update already wrote one (brev runs in WSL). Failures aren't fatal.
+func (s SSHConfigurerV2) upsertWSLWorkspace(workspace entity.Workspace, aliases []string, certRequired bool) {
+	path, err := s.store.GetWSLHostBrevSSHConfigPath()
+	if err != nil || path == "" {
+		return
+	}
+	if exists, err := s.store.FileExists(path); err != nil || !exists {
+		return
+	}
+	existing, err := s.store.GetFileAsString(path)
+	if err != nil {
+		return
+	}
+	pkPath, cloudflaredBinaryPath, err := s.wslKeyAndCloudflaredPaths()
+	if err != nil {
+		return
+	}
+	entry, err := makeSSHConfigEntryV2For(windowsSSHClient(wslDistroName()), workspace, pkPath, cloudflaredBinaryPath, true, certRequired)
+	if err != nil {
+		return
+	}
+	_ = s.store.WriteBrevSSHConfigWSL(upsertSSHEntry(existing, entry, aliases))
 }
 
 func (s SSHConfigurerV2) readBrevSSHConfig() (string, error) {
@@ -451,10 +656,17 @@ func sshEntryAlias(line string) string {
 }
 
 func makeNewSSHConfig(configPath string, workspaces []entity.Workspace, pkpath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) {
+	return makeNewSSHConfigFor(linuxSSHClient, configPath, workspaces, pkpath, cloudflaredBinaryPath, supportsCertHook, certRequired)
+}
+
+// makeNewSSHConfigFor renders all workspace entries for client t. configPath
+// is shown as given; pkpath and cloudflaredBinaryPath are as seen from
+// Linux/WSL.
+func makeNewSSHConfigFor(t sshClientTarget, configPath string, workspaces []entity.Workspace, pkpath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) {
 	sshConfig := fmt.Sprintf("# included in %s\n", configPath)
 	for _, w := range workspaces {
 
-		entry, err := makeSSHConfigEntryV2(w, pkpath, cloudflaredBinaryPath, supportsCertHook, certRequired)
+		entry, err := makeSSHConfigEntryV2For(t, w, pkpath, cloudflaredBinaryPath, supportsCertHook, certRequired)
 		if err != nil {
 			return "", breverrors.WrapAndTrace(err)
 		}
@@ -572,18 +784,20 @@ var isSSHCertRequired = analytics.IsSSHCertRequired
 
 var brevSSHConfigLockPath = func(configPath string) string { return configPath + ".lock" }
 
-func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) { //nolint:funlen,gocyclo // ok
+// makeSSHConfigEntryV2For renders one workspace's entries for client t.
+// privateKeyPath and cloudflaredBinaryPath are as seen from Linux/WSL.
+func makeSSHConfigEntryV2For(t sshClientTarget, workspace entity.Workspace, privateKeyPath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) { //nolint:funlen,gocyclo // ok
 	alias := string(workspace.GetLocalIdentifier())
 	brevDir := filepath.Dir(privateKeyPath)
-	privateKeyPath = "\"" + privateKeyPath + "\""
+	privateKeyPath = "\"" + t.filePath(privateKeyPath) + "\""
 	var sshVal string
 	user := workspace.GetSSHUser()
 	hostname := workspace.GetSSHHostname()
 
 	certEligible := supportsCertHook && workspace.SSHCertEligible && workspace.PortID != ""
 	useCert := certEligible && certRequired
-	certKeyPath := "\"" + sshcert.KeyPath(brevDir, workspace.ID) + "\""
-	certExec := makeMintCertExecCommand(workspace.ID, workspace.PortID, user, sshcert.KeyPath(brevDir, workspace.ID))
+	certKeyPath := "\"" + t.filePath(sshcert.KeyPath(brevDir, workspace.ID)) + "\""
+	certExec := t.matchCommand(mintCertArgv("--env", workspace.ID, workspace.PortID, user, sshcert.KeyPath(brevDir, workspace.ID)))
 
 	if workspace.SSHProxyHostname == "" {
 		port := workspace.GetSSHPort()
@@ -614,7 +828,7 @@ func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, clo
 			return "", breverrors.WrapAndTrace(err)
 		}
 	} else {
-		proxyCommand := makeCloudflareSSHProxyCommand(cloudflaredBinaryPath, workspace.SSHProxyHostname)
+		proxyCommand := makeCloudflareSSHProxyCommandFor(t, cloudflaredBinaryPath, workspace.SSHProxyHostname)
 		projPath, err := workspace.GetProjectFolderPath()
 		if err != nil {
 			return "", breverrors.WrapAndTrace(err)
@@ -669,7 +883,7 @@ func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, clo
 			return "", breverrors.WrapAndTrace(err)
 		}
 	} else {
-		proxyCommand := makeCloudflareSSHProxyCommand(cloudflaredBinaryPath, workspace.HostSSHProxyHostname)
+		proxyCommand := makeCloudflareSSHProxyCommandFor(t, cloudflaredBinaryPath, workspace.HostSSHProxyHostname)
 		projPath, err := workspace.GetProjectFolderPath()
 		if err != nil {
 			return "", breverrors.WrapAndTrace(err)
@@ -695,53 +909,56 @@ func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, clo
 
 	if !certRequired {
 		// use cert but have static key as fallback
-		if certMatch := makeCertMatchEntry(workspace, brevDir, supportsCertHook); certMatch != "" {
+		if certMatch := makeCertMatchEntryFor(t, workspace, brevDir, supportsCertHook); certMatch != "" {
 			val = certMatch + val
 		}
 	}
-	return val, nil
+	return t.finalize(val), nil
 }
 
 func makeCloudflareSSHProxyCommand(cloudflaredBinaryPath string, hostname string) string {
 	return fmt.Sprintf("%s access ssh --hostname %s", cloudflaredBinaryPath, hostname)
 }
 
-func makeCertMatchEntry(workspace entity.Workspace, brevDir string, supportsCertHook bool) string {
+// makeCloudflareSSHProxyCommandFor renders the cloudflared ProxyCommand for
+// client t. cloudflared is a Linux binary, so Windows ssh runs it via wsl.exe.
+func makeCloudflareSSHProxyCommandFor(t sshClientTarget, cloudflaredBinaryPath string, hostname string) string {
+	if !t.windows {
+		return makeCloudflareSSHProxyCommand(cloudflaredBinaryPath, hostname)
+	}
+	return t.command([]string{cloudflaredBinaryPath, "access", "ssh", "--hostname", hostname})
+}
+
+func makeCertMatchEntryFor(t sshClientTarget, workspace entity.Workspace, brevDir string, supportsCertHook bool) string {
 	if !supportsCertHook || brevDir == "" || !workspace.SSHCertEligible || workspace.PortID == "" {
 		return ""
 	}
 	alias := string(workspace.GetLocalIdentifier())
 	certKeyPath := sshcert.KeyPath(brevDir, workspace.ID)
-	exec := makeMintCertExecCommand(workspace.ID, workspace.PortID, workspace.GetSSHUser(), certKeyPath)
-	return fmt.Sprintf("Match host %s exec %q\n  IdentityFile %q\n", alias, exec, certKeyPath)
+	exec := t.matchCommand(mintCertArgv("--env", workspace.ID, workspace.PortID, workspace.GetSSHUser(), certKeyPath))
+	return fmt.Sprintf("Match host %s exec %q\n  IdentityFile \"%s\"\n", alias, exec, t.filePath(certKeyPath))
 }
 
-func makeMintCertExecCommand(envID, portID, linuxUser, outKey string) string {
-	brevBin, err := os.Executable()
+// executablePath resolves the CLI helper; tests can point it at an isolated
+// wrapper around the real CLI without inheriting developer credentials.
+var executablePath = os.Executable
+
+// mintCertArgv is the `brev mint-cert` command for an environment
+// (targetFlag --env) or node (--node). It uses the absolute path of the
+// running brev binary, so it doesn't depend on PATH (which Windows ssh and
+// wsl.exe -e don't set up like a login shell).
+func mintCertArgv(targetFlag, targetID, portID, linuxUser, outKey string) []string {
+	brevBin, err := executablePath()
 	if err != nil {
 		brevBin = "brev"
 	}
-	return shellescape.QuoteCommand([]string{
+	return []string{
 		brevBin, "mint-cert",
-		"--env", envID,
+		targetFlag, targetID,
 		"--port", portID,
 		"--linux-user", linuxUser,
 		"--out-key", outKey,
-	})
-}
-
-func makeMintCertExecCommandForNode(nodeID, portID, linuxUser, outKey string) string {
-	brevBin, err := os.Executable()
-	if err != nil {
-		brevBin = "brev"
 	}
-	return shellescape.QuoteCommand([]string{
-		brevBin, "mint-cert",
-		"--node", nodeID,
-		"--port", portID,
-		"--linux-user", linuxUser,
-		"--out-key", outKey,
-	})
 }
 
 func (s SSHConfigurerV2) EnsureWSLConfigHasInclude() error {
