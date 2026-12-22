@@ -86,25 +86,7 @@ func TestSSHCertificateConnection(t *testing.T) {
 	connectionTestWrite(t, configPath, []byte(config), 0o600)
 	t.Logf("Generated client config:\n%s", config)
 
-	run := func(extra ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-		defer cancel()
-		args := []string{
-			"-v", "-F", target.filePath(configPath), "-T",
-			"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=1",
-			"-o", "IdentityAgent=none", "-o", "AddKeysToAgent=no", "-o", "ForwardAgent=no",
-		}
-		if !target.windows {
-			args = append(args, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no")
-		}
-		args = append(args, extra...)
-		args = append(args, "wsl-cert-ci", "printf brev-certificate-connection-ok")
-		cmd := exec.CommandContext(ctx, client, args...)
-		cmd.WaitDelay = 5 * time.Second
-		out, runErr := cmd.CombinedOutput()
-		t.Logf("%s output:\n%s", client, out)
-		return string(out), runErr
-	}
+	run := connectionTestSSH(t, target, client, configPath)
 	t.Run("mint-and-authenticate", func(t *testing.T) {
 		out, runErr := run()
 		require.NoError(t, runErr, "%s", out)
@@ -134,6 +116,29 @@ func TestSSHCertificateConnection(t *testing.T) {
 		require.Contains(t, out, "could not issue ssh certificate")
 		require.EqualValues(t, 2, issued.Load())
 	})
+}
+
+func connectionTestSSH(t *testing.T, target sshClientTarget, client, configPath string) func(...string) (string, error) {
+	t.Helper()
+	return func(extra ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		args := []string{
+			"-v", "-F", target.filePath(configPath), "-T",
+			"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ConnectionAttempts=1",
+			"-o", "IdentityAgent=none", "-o", "AddKeysToAgent=no", "-o", "ForwardAgent=no",
+		}
+		if !target.windows {
+			args = append(args, "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no")
+		}
+		args = append(args, extra...)
+		args = append(args, "wsl-cert-ci", "printf brev-certificate-connection-ok")
+		cmd := exec.CommandContext(ctx, client, args...)
+		cmd.WaitDelay = 5 * time.Second
+		out, runErr := cmd.CombinedOutput()
+		t.Logf("%s output:\n%s", client, out)
+		return string(out), runErr
+	}
 }
 
 func windowsConnectionTestDir(t *testing.T) string {

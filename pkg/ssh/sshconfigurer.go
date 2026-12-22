@@ -2,6 +2,7 @@ package ssh
 
 import (
 	"bytes"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"text/template"
+	"unicode/utf16"
 
 	"github.com/alessio/shellescape"
 	"github.com/brevdev/brev-cli/pkg/analytics"
@@ -74,12 +76,37 @@ func (t sshClientTarget) command(argv []string) string {
 	if !t.windows {
 		return shellescape.QuoteCommand(argv)
 	}
+	return windowsCommandLine(t.wslCommand(argv))
+}
+
+func (t sshClientTarget) wslCommand(argv []string) []string {
 	wsl := []string{"wsl.exe"}
 	if t.wslDistro != "" {
 		wsl = append(wsl, "-d", t.wslDistro)
 	}
 	wsl = append(wsl, "-e")
-	return windowsCommandLine(append(wsl, argv...))
+	return append(wsl, argv...)
+}
+
+// matchCommand keeps nested quotes out of Match exec: older Windows OpenSSH
+// tokenizers terminate the condition at an escaped double quote. PowerShell's
+// EncodedCommand carries literal arguments without nested SSH config quoting.
+// ProxyCommand still uses command directly to preserve its byte streams.
+func (t sshClientTarget) matchCommand(argv []string) string {
+	command := t.command(argv)
+	if !t.windows || !strings.Contains(command, `"`) {
+		return command
+	}
+	args := t.wslCommand(argv)
+	for i, arg := range args {
+		args[i] = "'" + strings.ReplaceAll(arg, "'", "''") + "'"
+	}
+	script := "& " + strings.Join(args, " ") + "; exit $LASTEXITCODE"
+	encoded := make([]byte, 0, 2*len(script))
+	for _, ch := range utf16.Encode([]rune(script)) {
+		encoded = append(encoded, byte(ch), byte(ch>>8))
+	}
+	return "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + base64.StdEncoding.EncodeToString(encoded)
 }
 
 // finalize adjusts a rendered config entry for the client. Windows OpenSSH
@@ -223,7 +250,7 @@ func makeSSHConfigEntryForNodeFor(t sshClientTarget, node ExternalNodeSSHEntry, 
 			User:         node.User,
 			Port:         node.Port,
 			IdentityFile: "\"" + t.filePath(certKeyPath) + "\"",
-			ExecCommand:  strconv.Quote(t.command(mintCertArgv("--node", node.NodeID, node.PortID, node.User, certKeyPath))),
+			ExecCommand:  strconv.Quote(t.matchCommand(mintCertArgv("--node", node.NodeID, node.PortID, node.User, certKeyPath))),
 		}
 		certTmpl, err := template.New(node.Alias).Parse(SSHCertRequiredTemplateNode)
 		if err != nil {
@@ -770,7 +797,7 @@ func makeSSHConfigEntryV2For(t sshClientTarget, workspace entity.Workspace, priv
 	certEligible := supportsCertHook && workspace.SSHCertEligible && workspace.PortID != ""
 	useCert := certEligible && certRequired
 	certKeyPath := "\"" + t.filePath(sshcert.KeyPath(brevDir, workspace.ID)) + "\""
-	certExec := t.command(mintCertArgv("--env", workspace.ID, workspace.PortID, user, sshcert.KeyPath(brevDir, workspace.ID)))
+	certExec := t.matchCommand(mintCertArgv("--env", workspace.ID, workspace.PortID, user, sshcert.KeyPath(brevDir, workspace.ID)))
 
 	if workspace.SSHProxyHostname == "" {
 		port := workspace.GetSSHPort()
@@ -908,7 +935,7 @@ func makeCertMatchEntryFor(t sshClientTarget, workspace entity.Workspace, brevDi
 	}
 	alias := string(workspace.GetLocalIdentifier())
 	certKeyPath := sshcert.KeyPath(brevDir, workspace.ID)
-	exec := t.command(mintCertArgv("--env", workspace.ID, workspace.PortID, workspace.GetSSHUser(), certKeyPath))
+	exec := t.matchCommand(mintCertArgv("--env", workspace.ID, workspace.PortID, workspace.GetSSHUser(), certKeyPath))
 	return fmt.Sprintf("Match host %s exec %q\n  IdentityFile \"%s\"\n", alias, exec, t.filePath(certKeyPath))
 }
 

@@ -1,9 +1,11 @@
 package ssh
 
 import (
+	"encoding/base64"
 	"os"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/brevdev/brev-cli/pkg/entity"
 )
@@ -171,10 +173,12 @@ func TestMakeSSHConfigEntryV2For_WindowsQuotesHomeWithSpaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The exec value is one ssh-config token; the --out-key arg inside it is
-	// double-quoted for wsl.exe, escaped as \" in the token.
-	if !strings.Contains(got, `--out-key \"/mnt/c/Users/John Doe/.brev/ssh-certs/env-win\""`+"\n") {
-		t.Errorf("--out-key with a space must be quoted for wsl.exe:\n%s", got)
+	// Windows OpenSSH 9.5 cannot parse nested escaped double quotes.
+	line := strings.SplitN(got, "\n", 2)[0]
+	command := strings.TrimSuffix(strings.TrimPrefix(line, `Match host win-env exec "`), `"`)
+	script := decodeWindowsMatchCommand(t, command)
+	if !strings.Contains(script, "'--out-key' '/mnt/c/Users/John Doe/.brev/ssh-certs/env-win'") {
+		t.Errorf("encoded helper lost the path argument: %s", script)
 	}
 	if !strings.Contains(got, `  IdentityFile "C:\Users\John Doe\.brev\ssh-certs\env-win"`+"\n") {
 		t.Errorf("unexpected IdentityFile for a home with spaces:\n%s", got)
@@ -261,5 +265,31 @@ func TestUpsertWorkspace_DoesNotCreateWindowsConfig(t *testing.T) {
 	}
 	if store.wslConfig != "" {
 		t.Errorf("UpsertWorkspace must only update an existing Windows config, got:\n%s", store.wslConfig)
+	}
+}
+
+func decodeWindowsMatchCommand(t *testing.T, command string) string {
+	t.Helper()
+	const prefix = "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand "
+	if !strings.HasPrefix(command, prefix) || strings.Contains(command, `"`) {
+		t.Fatalf("expected an encoded command without nested quotes, got %s", command)
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(command, prefix))
+	if err != nil || len(data)%2 != 0 {
+		t.Fatalf("invalid UTF-16 encoded command: %v", err)
+	}
+	units := make([]uint16, len(data)/2)
+	for i := range units {
+		units[i] = uint16(data[2*i]) | uint16(data[2*i+1])<<8
+	}
+	return string(utf16.Decode(units))
+}
+
+func TestWindowsMatchCommand_QuotesLiteralArguments(t *testing.T) {
+	got := windowsSSHClient("Ubuntu (test)").matchCommand([]string{"/home/it's me/brev", "mint-cert", "--out-key", "/mnt/c/Users/A&B/key"})
+	script := decodeWindowsMatchCommand(t, got)
+	want := "& 'wsl.exe' '-d' 'Ubuntu (test)' '-e' '/home/it''s me/brev' 'mint-cert' '--out-key' '/mnt/c/Users/A&B/key'; exit $LASTEXITCODE"
+	if script != want {
+		t.Errorf("decoded command = %q, want %q", script, want)
 	}
 }
