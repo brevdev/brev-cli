@@ -193,16 +193,32 @@ func writeAtomic(fs afero.Fs, path string, data []byte, mode os.FileMode) error 
 }
 
 // CertAuthorityPrincipal returns the SSH certificate principal for a node and
-// Linux user
-func CertAuthorityPrincipal(nodeID, linuxUser string) string {
-	return fmt.Sprintf("brev:v1:vm:%s:login:%s", nodeID, linuxUser)
+// Linux user, rejecting values unsafe for authorized_keys principal constraints.
+func CertAuthorityPrincipal(nodeID, linuxUser string) (string, error) {
+	for _, field := range []struct{ name, value string }{{"node ID", nodeID}, {"Linux user", linuxUser}} {
+		if field.value == "" {
+			return "", fmt.Errorf("%s is required", field.name)
+		}
+		for _, r := range field.value {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			default:
+				return "", fmt.Errorf("invalid %s: only ASCII letters, digits, '.', '_', and '-' are allowed", field.name)
+			}
+		}
+	}
+	return fmt.Sprintf("brev:v1:vm:%s:login:%s", nodeID, linuxUser), nil
 }
 
 // RemoveCertAuthorityLine removes the cert-authority line for the given node
 // and Linux user from ~/.ssh/authorized_keys. Returns true if a line was
 // removed. Missing file is treated as nothing-to-remove.
 func RemoveCertAuthorityLine(homeDir, nodeID, linuxUser string) (bool, error) {
-	prefix := fmt.Sprintf("cert-authority,principals=%q ", CertAuthorityPrincipal(nodeID, linuxUser))
+	principal, err := CertAuthorityPrincipal(nodeID, linuxUser)
+	if err != nil {
+		return false, err
+	}
+	prefix := fmt.Sprintf("cert-authority,principals=%q ", principal)
 
 	authKeysPath := filepath.Join(homeDir, ".ssh", "authorized_keys")
 

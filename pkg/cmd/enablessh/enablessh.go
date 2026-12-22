@@ -325,7 +325,10 @@ func installCertAuthority(osUser *user.User, caPublicKey, nodeID, linuxUser stri
 		return fmt.Errorf("certificate authority public key is required")
 	}
 
-	principal := fmt.Sprintf("brev:v1:vm:%s:login:%s", nodeID, linuxUser)
+	principal, err := sshcert.CertAuthorityPrincipal(nodeID, linuxUser)
+	if err != nil {
+		return fmt.Errorf("building certificate authority principal: %w", err)
+	}
 	entry := fmt.Sprintf("cert-authority,principals=\"%s\" %s", principal, strings.TrimSpace(caPublicKey))
 
 	sshDir := filepath.Join(osUser.HomeDir, ".ssh")

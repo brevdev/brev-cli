@@ -614,6 +614,36 @@ func Test_installCertAuthority(t *testing.T) {
 	})
 }
 
+func Test_installCertAuthorityRejectsInvalidPrincipals(t *testing.T) {
+	for _, invalid := range []string{"", "bad\"value", "bad\nvalue", "bad\rvalue", "bad\tvalue", "bad value", "bad,value", "bad:value", "bad\\value", "*", "?", "!ubuntu", "üser", "bad\x00value"} {
+		for _, field := range []string{"node", "user"} {
+			t.Run(fmt.Sprintf("%s/%q", field, invalid), func(t *testing.T) {
+				u := tempUser(t)
+				sshDir := filepath.Join(u.HomeDir, ".ssh")
+				if err := os.MkdirAll(sshDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				const original = "ssh-ed25519 EXISTING user@host\n"
+				if err := os.WriteFile(filepath.Join(sshDir, "authorized_keys"), []byte(original), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				nodeID, linuxUser := "unode_abc", "ubuntu"
+				if field == "node" {
+					nodeID = invalid
+				} else {
+					linuxUser = invalid
+				}
+				if err := installCertAuthority(u, "ssh-ed25519 AAAAC3Nz dummyCA", nodeID, linuxUser); err == nil {
+					t.Fatal("expected invalid principal to be rejected")
+				}
+				if got := readAuthorizedKeys(t, u); got != original {
+					t.Fatalf("authorized_keys changed: %q", got)
+				}
+			})
+		}
+	}
+}
+
 func Test_resolveLegacySSHPortNonInteractiveUsesProvidedPort(t *testing.T) {
 	svc := &fakeNodeService{
 		getNodeFn: func(_ *nodev1.GetNodeRequest) (*nodev1.GetNodeResponse, error) {
