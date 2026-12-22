@@ -656,7 +656,7 @@ Host testName2-host
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := makeSSHConfigEntryV2(tt.args.workspace, tt.args.privateKeyPath, tt.args.cloudflaredBinaryPath, true, false)
+			got, err := makeSSHConfigEntryV2For(linuxSSHClient, tt.args.workspace, tt.args.privateKeyPath, tt.args.cloudflaredBinaryPath, true, false)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("makeSSHConfigEntryV2() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -1107,17 +1107,17 @@ Host testName1-host
 func TestMakeCertMatchEntry_IneligibleWorkspace(t *testing.T) {
 	// No SSHCertEligible flag -> no Match block.
 	w := entity.Workspace{ID: "env-1", Name: "n", SSHUser: "u", PortID: "p"}
-	if got := makeCertMatchEntry(w, "/home/u/.brev", true); got != "" {
+	if got := makeCertMatchEntryFor(linuxSSHClient, w, "/home/u/.brev", true); got != "" {
 		t.Errorf("ineligible workspace should produce no Match block, got: %s", got)
 	}
 	// Eligible but no PortID -> no Match block (can't mint without port_id).
 	w2 := entity.Workspace{ID: "env-1", Name: "n", SSHUser: "u", SSHCertEligible: true}
-	if got := makeCertMatchEntry(w2, "/home/u/.brev", true); got != "" {
+	if got := makeCertMatchEntryFor(linuxSSHClient, w2, "/home/u/.brev", true); got != "" {
 		t.Errorf("eligible without PortID should produce no Match block, got: %s", got)
 	}
 	// supportsCertHook=false -> no Match block even when eligible.
 	w3 := entity.Workspace{ID: "env-1", Name: "n", SSHUser: "u", SSHCertEligible: true, PortID: "p"}
-	if got := makeCertMatchEntry(w3, "/home/u/.brev", false); got != "" {
+	if got := makeCertMatchEntryFor(linuxSSHClient, w3, "/home/u/.brev", false); got != "" {
 		t.Errorf("supportsCertHook=false should produce no Match block, got: %s", got)
 	}
 }
@@ -1133,7 +1133,7 @@ func TestMakeSSHConfigEntryV2_EligibleWorkspaceIncludesCertMatch(t *testing.T) {
 		SSHCertEligible: true,
 		PortID:          "port-1",
 	}
-	got, err := makeSSHConfigEntryV2(w, "/home/u/.brev/brev.pem", "/tmp/cf", true, false)
+	got, err := makeSSHConfigEntryV2For(linuxSSHClient, w, "/home/u/.brev/brev.pem", "/tmp/cf", true, false)
 	if err != nil {
 		t.Fatalf("makeSSHConfigEntryV2: %v", err)
 	}
@@ -1164,7 +1164,7 @@ func TestMakeCertMatchEntry_UsesAbsoluteBrevPath(t *testing.T) {
 		ID: "env-abc", Name: "n", SSHUser: "ubuntu",
 		SSHCertEligible: true, PortID: "port-1",
 	}
-	got := makeCertMatchEntry(w, "/home/u/.brev", true)
+	got := makeCertMatchEntryFor(linuxSSHClient, w, "/home/u/.brev", true)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Skip("os.Executable unavailable; cannot assert path")
@@ -1523,7 +1523,7 @@ func TestUpsertWorkspace_RewritesOnlyTargetAcrossRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	block := func(w entity.Workspace) string {
-		entry, err := makeSSHConfigEntryV2(w, pkPath, "", true, false)
+		entry, err := makeSSHConfigEntryV2For(linuxSSHClient, w, pkPath, "", true, false)
 		if err != nil {
 			t.Fatalf("makeSSHConfigEntryV2(%s): %v", w.Name, err)
 		}
@@ -1614,7 +1614,7 @@ func TestUpsertWorkspace_ConcurrentUpsertsKeepEveryEntry(t *testing.T) {
 	}
 	for i, w := range workspaces {
 		assert.NoError(t, errs[i], "UpsertWorkspace(%s)", w.Name)
-		entry, err := makeSSHConfigEntryV2(w, pkPath, cloudflaredPath, true, false)
+		entry, err := makeSSHConfigEntryV2For(linuxSSHClient, w, pkPath, cloudflaredPath, true, false)
 		if err != nil {
 			t.Fatal(err)
 		}

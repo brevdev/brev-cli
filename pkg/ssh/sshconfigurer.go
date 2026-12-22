@@ -105,6 +105,7 @@ func (t sshClientTarget) finalize(entry string) string {
 
 // windowsCommandLine joins args into one Windows command line, quoting each
 // arg so CommandLineToArgvW (which wsl.exe uses) splits it back unchanged.
+// Match exec also passes through cmd.exe, so shell metacharacters need quotes.
 func windowsCommandLine(args []string) string {
 	quoted := make([]string, len(args))
 	for i, a := range args {
@@ -114,7 +115,7 @@ func windowsCommandLine(args []string) string {
 }
 
 func windowsQuoteArg(a string) string {
-	if a != "" && !strings.ContainsAny(a, " \t\"") {
+	if a != "" && !strings.ContainsAny(a, " \t\"&|<>()^") {
 		return a
 	}
 	var b strings.Builder
@@ -491,7 +492,7 @@ func (s SSHConfigurerV2) UpsertWorkspace(workspace entity.Workspace) error {
 		return breverrors.WrapAndTrace(err)
 	}
 	certRequired := isSSHCertRequired()
-	entry, err := makeSSHConfigEntryV2(workspace, pkPath, cloudflaredBinaryPath, true, certRequired)
+	entry, err := makeSSHConfigEntryV2For(linuxSSHClient, workspace, pkPath, cloudflaredBinaryPath, true, certRequired)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
@@ -756,10 +757,6 @@ var isSSHCertRequired = analytics.IsSSHCertRequired
 
 var brevSSHConfigLockPath = func(configPath string) string { return configPath + ".lock" }
 
-func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) {
-	return makeSSHConfigEntryV2For(linuxSSHClient, workspace, privateKeyPath, cloudflaredBinaryPath, supportsCertHook, certRequired)
-}
-
 // makeSSHConfigEntryV2For renders one workspace's entries for client t.
 // privateKeyPath and cloudflaredBinaryPath are as seen from Linux/WSL.
 func makeSSHConfigEntryV2For(t sshClientTarget, workspace entity.Workspace, privateKeyPath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) { //nolint:funlen,gocyclo // ok
@@ -903,10 +900,6 @@ func makeCloudflareSSHProxyCommandFor(t sshClientTarget, cloudflaredBinaryPath s
 		return makeCloudflareSSHProxyCommand(cloudflaredBinaryPath, hostname)
 	}
 	return t.command([]string{cloudflaredBinaryPath, "access", "ssh", "--hostname", hostname})
-}
-
-func makeCertMatchEntry(workspace entity.Workspace, brevDir string, supportsCertHook bool) string {
-	return makeCertMatchEntryFor(linuxSSHClient, workspace, brevDir, supportsCertHook)
 }
 
 func makeCertMatchEntryFor(t sshClientTarget, workspace entity.Workspace, brevDir string, supportsCertHook bool) string {
