@@ -1,8 +1,6 @@
 package feedback
 
 import (
-	"strings"
-
 	"github.com/brevdev/brev-cli/pkg/analytics"
 	"github.com/brevdev/brev-cli/pkg/entity"
 	"github.com/brevdev/brev-cli/pkg/terminal"
@@ -13,40 +11,24 @@ type FeedbackStore interface {
 	GetCurrentUser() (*entity.User, error)
 }
 
-func NewCmdFeedback(t *terminal.Terminal, store FeedbackStore) *cobra.Command {
-	var message string
-
+func NewCmdFeedback(t *terminal.Terminal, _ FeedbackStore) *cobra.Command {
 	cmd := &cobra.Command{
 		Annotations:           map[string]string{"configuration": ""},
 		Use:                   "feedback [message]",
 		DisableFlagsInUseLine: true,
-		Short:                 "Send feedback to the Brev team",
-		Long:                  "Send feedback, bug reports, or feature requests to the Brev team.",
-		Example:               "brev feedback \"I love this tool!\"\nbrev feedback",
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if message == "" && len(args) > 0 {
-				message = strings.Join(args, " ")
-			}
-			if message == "" {
-				message = terminal.PromptGetInput(terminal.PromptContent{
-					Label:    "What feedback do you have for us?",
-					ErrorMsg: "Please enter some feedback",
-				})
-			}
+		Short:                 "Find where to send feedback to the Brev team",
+		Long:                  "Use Help Center in the Brev console to send feedback, bug reports, or feature requests. Feedback text is not submitted from the CLI.",
+		Example:               "brev feedback",
+		RunE: func(_ *cobra.Command, _ []string) error {
+			analytics.CaptureFeedback("", "")
 
-			userID := analytics.GetOrCreateAnalyticsID()
-			if user, err := store.GetCurrentUser(); err == nil && user != nil {
-				userID = user.ID
-			}
-
-			analytics.CaptureFeedback(userID, message)
-
-			t.Vprintf("%s", t.Green("Thanks for your feedback! We really appreciate it.\n"))
+			t.Vprintf("%s", t.Green("Feedback text is not submitted from the CLI. Please use Help Center in the Brev console to send your feedback.\n"))
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVarP(&message, "message", "m", "", "Feedback message (skips interactive prompt)")
+	// Accept the old option so existing invocations still receive the handoff.
+	cmd.Flags().StringP("message", "m", "", "Use Help Center in the Brev console to submit feedback instead")
 
 	return cmd
 }

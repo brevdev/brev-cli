@@ -19,7 +19,7 @@ import (
 
 const posthogAPIKey = "phc_PWWXIQgQ31lXWMGI2dnTY3FyjBh7gPcMhlno1RLapLm"
 
-// UserStore provides the current user ID for analytics tracking.
+// UserStore supplies identity for functional feature-flag evaluation only.
 type UserStore interface {
 	GetCurrentUserID() (string, error)
 }
@@ -36,7 +36,7 @@ var (
 	storedCmd  *cobra.Command
 	storedUser string
 
-	// userStore is set via SetUserStore so GetOrCreateAnalyticsID can resolve the real user ID.
+	// Analytics IDs are never resolved from this store.
 	userStore UserStore
 )
 
@@ -49,7 +49,7 @@ func getClient() (posthog.Client, error) {
 
 // IsAnalyticsFeatureEnabled is the remote kill switch for PostHog telemetry only — gating PostHog capture lets us turn it off without a release. It does NOT gate analytics.TrackEvent (the brev-internal endpoint), which has its own channel.
 func IsAnalyticsFeatureEnabled() bool {
-	anonID := GetOrCreateAnalyticsID()
+	anonID := featureFlagID()
 	if anonID == "" {
 		return false
 	}
@@ -60,8 +60,9 @@ func IsAnalyticsFeatureEnabled() bool {
 	}
 
 	result, err := c.IsFeatureEnabled(posthog.FeatureFlagPayload{
-		Key:        "enable-cli-analytics",
-		DistinctId: anonID,
+		Key:                   "enable-cli-analytics",
+		DistinctId:            anonID,
+		SendFeatureFlagEvents: boolPtr(false),
 	})
 	if err != nil {
 		return false
@@ -72,7 +73,7 @@ func IsAnalyticsFeatureEnabled() bool {
 }
 
 func IsSSHCertRequired() bool {
-	anonID := GetOrCreateAnalyticsID()
+	anonID := featureFlagID()
 	if anonID == "" {
 		return false
 	}
@@ -83,8 +84,9 @@ func IsSSHCertRequired() bool {
 	}
 
 	result, err := c.IsFeatureEnabled(posthog.FeatureFlagPayload{
-		Key:        "ssh-cert-required-cli",
-		DistinctId: anonID,
+		Key:                   "ssh-cert-required-cli",
+		DistinctId:            anonID,
+		SendFeatureFlagEvents: boolPtr(false),
 	})
 	if err != nil {
 		return false
@@ -146,31 +148,21 @@ func SetUserStore(s UserStore) {
 	userStore = s
 }
 
-// GetOrCreateAnalyticsID returns the user's distinct ID for tracking.
-// It prefers the real user ID from the store if available, falling back to a stable anonymous UUID.
-func GetOrCreateAnalyticsID() string {
+// Each invocation gets a new ID. Persisted IDs may already have been aliased to accounts.
+var invocationID = sync.OnceValue(uuid.NewString)
+
+func GetOrCreateAnalyticsID() string { return invocationID() }
+
+func featureFlagID() string {
 	if userStore != nil {
-		if uid, err := userStore.GetCurrentUserID(); err == nil && uid != "" {
-			return uid
+		if id, err := userStore.GetCurrentUserID(); err == nil && id != "" {
+			return id
 		}
 	}
-
-	fs := files.AppFs
-	home, err := getHomeDir()
-	if err != nil {
-		return ""
-	}
-	settings, err := files.ReadPersonalSettings(fs, home)
-	if err != nil {
-		return ""
-	}
-	if settings.AnalyticsID != "" {
-		return settings.AnalyticsID
-	}
-	settings.AnalyticsID = uuid.New().String()
-	_ = files.WritePersonalSettings(fs, home, settings)
-	return settings.AnalyticsID
+	return GetOrCreateAnalyticsID()
 }
+
+func boolPtr(value bool) *bool { return &value }
 
 // shouldCapturePostHog returns true only when both the local opt-out and
 // the remote PostHog kill switch agree.
@@ -178,27 +170,8 @@ func shouldCapturePostHog() bool {
 	return IsAnalyticsEnabled() && IsAnalyticsFeatureEnabled()
 }
 
-// IdentifyUser links the anonymous analytics ID to a real user ID using PostHog Alias.
-func IdentifyUser(userID string) {
-	if !shouldCapturePostHog() {
-		return
-	}
-
-	anonID := GetOrCreateAnalyticsID()
-	if anonID == "" || userID == "" {
-		return
-	}
-
-	c, err := getClient()
-	if err != nil {
-		return
-	}
-
-	_ = c.Enqueue(posthog.Alias{
-		DistinctId: userID,
-		Alias:      anonID,
-	})
-}
+// IdentifyUser no longer aliases command telemetry to a Brev account.
+func IdentifyUser(_ string) {}
 
 // CaptureCommand captures a CLI command invocation event (success path).
 func CaptureCommand(userID string, cmd *cobra.Command) {
@@ -236,14 +209,7 @@ func captureEvent(userID string, cmd *cobra.Command, succeeded bool) {
 		return
 	}
 
-	// Resolve the analytics ID lazily, only after gates pass — avoids writing a
-	// persistent UUID to ~/.brev/personal_settings.json for opted-out users.
-	if userID == "" {
-		userID = GetOrCreateAnalyticsID()
-	}
-	if userID == "" {
-		return
-	}
+	userID = GetOrCreateAnalyticsID()
 
 	c, err := getClient()
 	if err != nil {
@@ -252,9 +218,6 @@ func captureEvent(userID string, cmd *cobra.Command, succeeded bool) {
 
 	// Only record which flags were supplied; values may be arbitrary secrets.
 	flagMap := captureFlagPresence(cmd)
-
-	// Parent process
-	parentName, _ := getParentProcessInfo()
 
 	// Duration
 	var durationMs int64
@@ -290,21 +253,18 @@ func captureEvent(userID string, cmd *cobra.Command, succeeded bool) {
 		Set("num_cpus", runtime.NumCPU()).
 		Set("go_version", runtime.Version()).
 		Set("cli_version", version.Version).
-		// Context
-		Set("parent_process", parentName).
 		// Terminal
 		Set("is_tty", isTTY).
 		Set("is_stdin_piped", isStdinPiped).
 		Set("is_stdout_piped", isStdoutPiped).
-		Set("shell", os.Getenv("SHELL")).
-		Set("terminal", os.Getenv("TERM")).
 		// Environment
 		Set("is_ci", isCI).
 		Set("is_ssh", isSSH).
-		Set("locale", getLocale()).
-		Set("timezone", getTimezone()).
 		// GPU
-		Set("gpu_info", gpuInfo)
+		Set("gpu_info", gpuInfo).
+		Set("$process_person_profile", false).
+		Set("$geoip_disable", true).
+		Set("$ip", nil)
 
 	_ = c.Enqueue(posthog.Capture{
 		DistinctId: userID,
@@ -321,15 +281,12 @@ func captureFlagPresence(cmd *cobra.Command) map[string]interface{} {
 	return flagMap
 }
 
-// CaptureFeedback sends a brev-cli-feedback event to PostHog.
-// This is sent regardless of analytics opt-in since the user explicitly chose to send feedback.
-func CaptureFeedback(userID, message string) {
-	if userID == "" {
-		userID = GetOrCreateAnalyticsID()
-	}
-	if userID == "" {
+// CaptureFeedback records a Help Center handoff, never identity or feedback text.
+func CaptureFeedback(_ string, _ string) {
+	if !shouldCapturePostHog() {
 		return
 	}
+	userID := GetOrCreateAnalyticsID()
 
 	c, err := getClient()
 	if err != nil {
@@ -340,7 +297,9 @@ func CaptureFeedback(userID, message string) {
 		DistinctId: userID,
 		Event:      "brev-cli-feedback",
 		Properties: posthog.NewProperties().
-			Set("message", message).
+			Set("$process_person_profile", false).
+			Set("$geoip_disable", true).
+			Set("$ip", nil).
 			Set("os", runtime.GOOS).
 			Set("arch", runtime.GOARCH).
 			Set("cli_version", version.Version),
