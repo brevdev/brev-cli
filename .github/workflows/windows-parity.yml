@@ -19,8 +19,8 @@ name: WSL Parity
 # for the pins (dependabot/renovate) or switch to the repo convention.
 on:
   workflow_dispatch:
+  # Include PRs targeting another PR branch so this workflow supports stacks.
   pull_request:
-    branches: [main]
 
 concurrency:
   group: wsl-parity-${{ github.ref }}
