@@ -912,12 +912,16 @@ func makeCertMatchEntryFor(t sshClientTarget, workspace entity.Workspace, brevDi
 	return fmt.Sprintf("Match host %s exec %q\n  IdentityFile \"%s\"\n", alias, exec, t.filePath(certKeyPath))
 }
 
+// executablePath resolves the CLI helper; tests can point it at an isolated
+// wrapper around the real CLI without inheriting developer credentials.
+var executablePath = os.Executable
+
 // mintCertArgv is the `brev mint-cert` command for an environment
 // (targetFlag --env) or node (--node). It uses the absolute path of the
 // running brev binary, so it doesn't depend on PATH (which Windows ssh and
 // wsl.exe -e don't set up like a login shell).
 func mintCertArgv(targetFlag, targetID, portID, linuxUser, outKey string) []string {
-	brevBin, err := os.Executable()
+	brevBin, err := executablePath()
 	if err != nil {
 		brevBin = "brev"
 	}
