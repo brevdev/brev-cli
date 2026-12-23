@@ -125,8 +125,9 @@ func resolveWorkspaceSSH(
 	environmentRes, err := client.GetEnvironment(ctx, connect.NewRequest(&devplanev1.GetEnvironmentRequest{
 		EnvironmentId: workspace.ID,
 		AttachedDataOptions: &devplanev1.GetEnvironmentAttachedDataOptions{
-			Instance:  true,
-			SshAccess: true,
+			Instance:     true,
+			InstanceType: true,
+			SshAccess:    true,
 		},
 	}))
 	if err != nil {
@@ -139,6 +140,10 @@ func resolveWorkspaceSSH(
 	// Use the ssh access information to determine the SSH target, rather than the public IP, DNS, or other information
 	// returned by the initial workspace query.
 	environment := environmentRes.Msg.GetEnvironment()
+	build := environment.GetBuild()
+	instanceType := environment.GetInstanceType()
+	workspace.HostSSHUsesDefault = !instanceType.GetIsContainer() && build.GetContainer() == nil && build.GetVerb() == nil &&
+		(instanceType != nil || build.GetVm() != nil || build.GetDockerCompose() != nil)
 	access := findUserSSHAccess(environment.GetSshAccess(), userID)
 	if access == nil {
 		return workspace, nil
@@ -175,9 +180,11 @@ func resolveWorkspaceSSH(
 	workspace.SSHCertEligible = sshcert.EnvironmentCertEligible(environment.GetLabels())
 
 	// To support the "--host" fallback, preserve the legacy hostname information returned by the initial workspace query.
-	if providerHostname := providerSSHHostname(environment.GetInstance(), port.GetHostname()); providerHostname != "" {
-		workspace.HostSSHHostname = providerHostname
-		workspace.HostSSHProxyHostname = ""
+	if !workspace.HostSSHUsesDefault {
+		if providerHostname := providerSSHHostname(environment.GetInstance(), port.GetHostname()); providerHostname != "" {
+			workspace.HostSSHHostname = providerHostname
+			workspace.HostSSHProxyHostname = ""
+		}
 	}
 	return workspace, nil
 }
