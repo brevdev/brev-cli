@@ -1,11 +1,14 @@
 package shell
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
 
+	devplanev1connect "buf.build/gen/go/brevdev/devplane/connectrpc/go/devplaneapi/v1/devplaneapiv1connect"
 	nodev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
+	"connectrpc.com/connect"
 	"github.com/brevdev/brev-cli/pkg/auth"
 	"github.com/brevdev/brev-cli/pkg/entity"
 	"github.com/brevdev/brev-cli/pkg/store"
@@ -17,10 +20,24 @@ import (
 // Embedding the interface makes an unexpected store operation fail immediately.
 type shellTestStore struct {
 	ShellStore
-	events    *[]string
-	workspace entity.Workspace
-	tokenErr  error
-	lookupErr error
+	events      *[]string
+	workspace   entity.Workspace
+	tokenErr    error
+	lookupErr   error
+	environment *nodev1.Environment
+}
+
+type shellEnvironmentClient struct {
+	devplanev1connect.EnvironmentServiceClient
+	environment *nodev1.Environment
+}
+
+func (s shellEnvironmentClient) GetEnvironment(context.Context, *connect.Request[nodev1.GetEnvironmentRequest]) (*connect.Response[nodev1.GetEnvironmentResponse], error) {
+	return connect.NewResponse(&nodev1.GetEnvironmentResponse{Environment: s.environment}), nil
+}
+
+func (s *shellTestStore) DevPlane() *store.DevPlaneClient {
+	return &store.DevPlaneClient{Environments: shellEnvironmentClient{environment: s.environment}}
 }
 
 func (s *shellTestStore) GetAccessToken() (string, error)            { return "token", s.tokenErr }
@@ -86,7 +103,7 @@ func newShellTest(t *testing.T) *shellTest {
 	f := &shellTest{}
 	f.store = &shellTestStore{events: &f.events, workspace: entity.Workspace{
 		ID: "ws-1", Name: "my-gpu", OrganizationID: "org-1", CreatedByUserID: "user-1", Status: entity.Running,
-	}}
+	}, environment: &nodev1.Environment{Build: &nodev1.EnvironmentBuild{Container: &nodev1.ContainerBuild{}}}}
 	f.runner = &shellRunner{
 		refreshWorkspace: func(workspace entity.Workspace) error {
 			f.events = append(f.events, "refresh-workspace:"+workspace.ID)
@@ -187,6 +204,23 @@ func TestShellRefreshesBeforeRetry(t *testing.T) {
 		"refresh-workspace:ws-1", "ssh:my-gpu-host",
 	}, f.events)
 	assert.Equal(t, []string{"ws-1"}, f.tracked)
+}
+
+func TestShellVMHostPassthrough(t *testing.T) {
+	for _, build := range []*nodev1.EnvironmentBuild{
+		{Vm: &nodev1.VMBuild{}},
+		{DockerCompose: &nodev1.DockerComposeBuild{}},
+	} {
+		t.Run(build.String(), func(t *testing.T) {
+			f := newShellTest(t)
+			f.store.environment = &nodev1.Environment{Build: build, InstanceType: &nodev1.InstanceType{}}
+			f.sshErrors = []error{errors.New("connection refused")}
+			require.NoError(t, f.runner.run("ws-1", true))
+			assert.Equal(t, []shellSSHCall{{"my-gpu", false, false}, {"my-gpu", false, true}}, f.calls)
+			assert.Contains(t, f.events, "wait:my-gpu")
+			assert.Equal(t, []string{"ws-1"}, f.tracked)
+		})
+	}
 }
 
 func TestShellStopsOnRetryFailure(t *testing.T) {

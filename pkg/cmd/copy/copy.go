@@ -124,16 +124,12 @@ func parseCopyArguments(source, dest string) (workspaceNameOrID, remotePath, loc
 }
 
 func setupSSHConnection(t *terminal.Terminal, cstore CopyStore, workspace *entity.Workspace, host bool) (string, error) {
-	refreshRes := refresh.RunRefreshAsync(cstore)
-
-	localIdentifier := workspace.GetLocalIdentifier()
-	if host {
-		localIdentifier = workspace.GetHostIdentifier()
+	sshName, _, err := util.ResolveWorkspaceSSHTarget(cstore, *workspace, host)
+	if err != nil {
+		return "", breverrors.WrapAndTrace(err)
 	}
-
-	sshName := string(localIdentifier)
-
-	err := refreshRes.Await()
+	refreshRes := refresh.RunRefreshAsync(cstore)
+	err = refreshRes.Await()
 	if err != nil {
 		return "", breverrors.WrapAndTrace(err)
 	}

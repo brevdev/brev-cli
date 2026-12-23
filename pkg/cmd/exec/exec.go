@@ -220,13 +220,19 @@ func exitCodeOf(err error) int {
 }
 
 func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID string, host bool, command string) error {
-	// Determine SSH alias: use the workspace name directly (with -host suffix if needed)
 	sshName := workspaceNameOrID
 	if host {
-		sshName = workspaceNameOrID + "-host"
+		workspace, err := util.GetUserWorkspaceByNameOrIDErr(sstore, workspaceNameOrID)
+		if err != nil {
+			return breverrors.WrapAndTrace(err)
+		}
+		sshName, _, err = util.ResolveWorkspaceSSHTarget(sstore, *workspace, host)
+		if err != nil {
+			return breverrors.WrapAndTrace(err)
+		}
 	}
 
-	// Fire SSH immediately with a short timeout — skip all status checks for speed.
+	// Without --host, try SSH before looking up workspace metadata.
 	// SSH multiplexing (ControlMaster) in the config means subsequent
 	// calls reuse an existing connection and are near-instant.
 	// Use a 5-second connect timeout so we fail fast if the instance is down.
@@ -265,11 +271,10 @@ func runExecCommand(t *terminal.Terminal, sstore ExecStore, workspaceNameOrID st
 		return breverrors.WrapAndTrace(err)
 	}
 
-	localIdentifier := workspace.GetLocalIdentifier()
-	if host {
-		localIdentifier = workspace.GetHostIdentifier()
+	sshName, _, err = util.ResolveWorkspaceSSHTarget(sstore, *workspace, host)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
 	}
-	sshName = string(localIdentifier)
 
 	err = util.WaitForSSHToBeAvailable(sshName, s, func() error { return refresh.RunRefreshAsync(sstore).Await() })
 	if err != nil {

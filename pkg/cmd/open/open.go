@@ -326,9 +326,9 @@ func runOpenCommand(t *terminal.Terminal, tstore OpenStore, wsIDOrName string, s
 		projPath = directory
 	}
 
-	localIdentifier := workspace.GetLocalIdentifier()
-	if host {
-		localIdentifier = workspace.GetHostIdentifier()
+	sshName, _, err := util.ResolveWorkspaceSSHTarget(tstore, *workspace, host)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
 	}
 
 	err = res.Await()
@@ -340,7 +340,7 @@ func runOpenCommand(t *terminal.Terminal, tstore OpenStore, wsIDOrName string, s
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	err = openEditorWithSSH(t, string(localIdentifier), projPath, tstore, setupDoneString, editorType)
+	err = openEditorWithSSH(t, sshName, projPath, tstore, setupDoneString, editorType)
 	if err != nil {
 		if strings.Contains(err.Error(), `"code": executable file not found in $PATH`) {
 			errMsg := "code\": executable file not found in $PATH\n\nadd 'code' to your $PATH to open VS Code from the terminal\n\texport PATH=\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin:$PATH\""

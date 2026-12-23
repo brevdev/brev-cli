@@ -129,11 +129,10 @@ func (r *shellRunner) run(workspaceNameOrID string, host bool) error {
 		return err //nolint:wrapcheck // do not present stack trace for this error
 	}
 
-	localIdentifier := workspace.GetLocalIdentifier()
-	if host {
-		localIdentifier = workspace.GetHostIdentifier()
+	sshName, host, err := util.ResolveWorkspaceSSHTarget(r.store, *workspace, host)
+	if err != nil {
+		return breverrors.WrapAndTrace(err)
 	}
-	sshName := string(localIdentifier)
 
 	r.printTarget(sshName)
 	if sshErr := r.connect(sshName, host, false); sshErr == nil {
