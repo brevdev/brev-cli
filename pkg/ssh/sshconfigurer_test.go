@@ -19,6 +19,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var somePlainWorkspaces = []entity.Workspace{
@@ -1111,12 +1112,12 @@ Host testName1-host
 func TestMakeCertMatchEntry_IneligibleWorkspace(t *testing.T) {
 	// No SSHCertEligible flag -> no Match block.
 	w := entity.Workspace{ID: "env-1", Name: "n", SSHUser: "u", PortID: "p"}
-	if got := makeCertMatchEntry(w, "/home/u/.brev", true); got != "" {
+	if got := makeCertMatchEntry(w, string(w.GetLocalIdentifier()), "/home/u/.brev", true); got != "" {
 		t.Errorf("ineligible workspace should produce no Match block, got: %s", got)
 	}
 	// Eligible but no PortID -> no Match block (can't mint without port_id).
 	w2 := entity.Workspace{ID: "env-1", Name: "n", SSHUser: "u", SSHCertEligible: true}
-	if got := makeCertMatchEntry(w2, "/home/u/.brev", true); got != "" {
+	if got := makeCertMatchEntry(w2, string(w2.GetLocalIdentifier()), "/home/u/.brev", true); got != "" {
 		t.Errorf("eligible without PortID should produce no Match block, got: %s", got)
 	}
 	// supportsCertHook=false (WSL/Windows config) -> no Match block even when eligible.
@@ -1124,7 +1125,7 @@ func TestMakeCertMatchEntry_IneligibleWorkspace(t *testing.T) {
 	// invoke the WSL-Linux brev binary that Windows can't run; certs are deferred
 	// there and work via the POSIX config path inside WSL instead.
 	w3 := entity.Workspace{ID: "env-1", Name: "n", SSHUser: "u", SSHCertEligible: true, PortID: "p"}
-	if got := makeCertMatchEntry(w3, "/home/u/.brev", false); got != "" {
+	if got := makeCertMatchEntry(w3, string(w3.GetLocalIdentifier()), "/home/u/.brev", false); got != "" {
 		t.Errorf("WSL/Windows config should produce no Match block, got: %s", got)
 	}
 }
@@ -1164,6 +1165,62 @@ func TestMakeSSHConfigEntryV2_EligibleWorkspaceIncludesCertMatch(t *testing.T) {
 	}
 }
 
+func TestRefreshVMHostAliasUsesDefaultCertificateSettings(t *testing.T) {
+	ssh, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("OpenSSH is required to verify alias resolution")
+	}
+	w := entity.Workspace{
+		ID: "env-vm", Name: "my-vm", SSHUser: "ubuntu", SSHPort: 41234,
+		SSHHostname: "skybridge.example.invalid", PortID: "port-1", SSHCertEligible: true,
+		HostSSHHostname: "legacy.example.invalid", HostSSHUser: "root", HostSSHPort: 22,
+	}
+	for _, certRequired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("certRequired=%t", certRequired), func(t *testing.T) {
+			dir := t.TempDir()
+			key := filepath.Join(dir, "brev.pem")
+			oldConfig, err := makeSSHConfigEntryV2(w, key, "cloudflared", true, certRequired)
+			require.NoError(t, err)
+			require.Contains(t, oldConfig, "Hostname legacy.example.invalid")
+			vm := w
+			vm.HostSSHUsesDefault = true
+			entry, err := makeSSHConfigEntryV2(vm, key, "cloudflared", true, certRequired)
+			require.NoError(t, err)
+			aliases := []string{"my-vm", "my-vm-host"}
+			config := upsertSSHEntry(oldConfig, entry, aliases)
+			require.NotContains(t, config, "legacy.example.invalid")
+			require.Equal(t, config, upsertSSHEntry(config, entry, aliases))
+
+			certKey := filepath.Join(dir, "ssh-certs", w.ID)
+			// Check the generated hook for each alias, then stub it so ssh -G can run offline.
+			mint := strconv.Quote(makeMintCertExecCommand(w.ID, w.PortID, w.SSHUser, certKey))
+			for _, alias := range aliases {
+				require.Contains(t, config, "Match host "+alias+" exec "+mint+"\n")
+			}
+			path := filepath.Join(dir, "config")
+			require.NoError(t, os.WriteFile(path, []byte(strings.ReplaceAll(config, mint, `"true"`)), 0o600))
+			var defaultSettings string
+			for _, alias := range aliases {
+				out, err := exec.Command(ssh, "-F", path, "-G", alias).Output()
+				require.NoError(t, err)
+				_, settings, _ := strings.Cut(string(out), "\n") // The first line names the input alias.
+				require.Contains(t, settings, "hostname skybridge.example.invalid\n")
+				require.Contains(t, settings, "port 41234\n")
+				require.Contains(t, settings, "user ubuntu\n")
+				require.Contains(t, settings, "identityfile "+certKey+"\n")
+				if certRequired {
+					require.NotContains(t, settings, key)
+				}
+				if alias == aliases[0] {
+					defaultSettings = settings
+				} else {
+					require.Equal(t, defaultSettings, settings)
+				}
+			}
+		})
+	}
+}
+
 func TestMakeCertMatchEntry_UsesAbsoluteBrevPath(t *testing.T) {
 	// The Match exec must invoke the absolute path to the running brev binary,
 	// not a bare `brev` that could resolve to a stale PATH binary.
@@ -1171,7 +1228,7 @@ func TestMakeCertMatchEntry_UsesAbsoluteBrevPath(t *testing.T) {
 		ID: "env-abc", Name: "n", SSHUser: "ubuntu",
 		SSHCertEligible: true, PortID: "port-1",
 	}
-	got := makeCertMatchEntry(w, "/home/u/.brev", true)
+	got := makeCertMatchEntry(w, string(w.GetLocalIdentifier()), "/home/u/.brev", true)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Skip("os.Executable unavailable; cannot assert path")

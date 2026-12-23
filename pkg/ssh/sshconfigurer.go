@@ -572,77 +572,23 @@ var isSSHCertRequired = analytics.IsSSHCertRequired
 
 var brevSSHConfigLockPath = func(configPath string) string { return configPath + ".lock" }
 
-func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) { //nolint:funlen,gocyclo // ok
+func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, cloudflaredBinaryPath string, supportsCertHook bool, certRequired bool) (string, error) {
 	alias := string(workspace.GetLocalIdentifier())
-	brevDir := filepath.Dir(privateKeyPath)
-	privateKeyPath = "\"" + privateKeyPath + "\""
-	var sshVal string
-	user := workspace.GetSSHUser()
-	hostname := workspace.GetSSHHostname()
-
-	certEligible := supportsCertHook && workspace.SSHCertEligible && workspace.PortID != ""
-	useCert := certEligible && certRequired
-	certKeyPath := "\"" + sshcert.KeyPath(brevDir, workspace.ID) + "\""
-	certExec := makeMintCertExecCommand(workspace.ID, workspace.PortID, user, sshcert.KeyPath(brevDir, workspace.ID))
-
-	if workspace.SSHProxyHostname == "" {
-		port := workspace.GetSSHPort()
-		projPath, err := workspace.GetProjectFolderPath()
-		if err != nil {
-			return "", breverrors.WrapAndTrace(err)
-		}
-		entry := SSHConfigEntryV2{
-			Alias:        alias,
-			IdentityFile: privateKeyPath,
-			User:         user,
-			Dir:          projPath,
-			HostName:     hostname,
-			Port:         port,
-		}
-		tmplStr := SSHConfigEntryTemplateV3
-		if useCert {
-			entry.IdentityFile = certKeyPath
-			entry.ExecCommand = strconv.Quote(certExec)
-			tmplStr = SSHCertRequiredTemplateV3
-		}
-		tmpl, err := template.New(alias).Parse(tmplStr)
-		if err != nil {
-			return "", breverrors.WrapAndTrace(err)
-		}
-		sshVal, err = tmplAndValToString(tmpl, entry)
-		if err != nil {
-			return "", breverrors.WrapAndTrace(err)
-		}
-	} else {
-		proxyCommand := makeCloudflareSSHProxyCommand(cloudflaredBinaryPath, workspace.SSHProxyHostname)
-		projPath, err := workspace.GetProjectFolderPath()
-		if err != nil {
-			return "", breverrors.WrapAndTrace(err)
-		}
-		entry := SSHConfigEntryV2{
-			Alias:        alias,
-			IdentityFile: privateKeyPath,
-			User:         user,
-			ProxyCommand: proxyCommand,
-			Dir:          projPath,
-		}
-		tmplStr := SSHConfigEntryTemplateV2
-		if useCert {
-			entry.IdentityFile = certKeyPath
-			entry.ExecCommand = strconv.Quote(certExec)
-			tmplStr = SSHCertRequiredTemplateV2
-		}
-		tmpl, err := template.New(alias).Parse(tmplStr)
-		if err != nil {
-			return "", breverrors.WrapAndTrace(err)
-		}
-		sshVal, err = tmplAndValToString(tmpl, entry)
-		if err != nil {
-			return "", breverrors.WrapAndTrace(err)
-		}
+	sshVal, err := makeDefaultSSHConfigEntry(workspace, alias, privateKeyPath, cloudflaredBinaryPath, supportsCertHook, certRequired)
+	if err != nil {
+		return "", breverrors.WrapAndTrace(err)
 	}
 
-	alias = fmt.Sprintf("%s-host", alias)
+	alias = string(workspace.GetHostIdentifier())
+	if workspace.HostSSHUsesDefault {
+		hostSSHVal, err := makeDefaultSSHConfigEntry(workspace, alias, privateKeyPath, cloudflaredBinaryPath, supportsCertHook, certRequired)
+		if err != nil {
+			return "", breverrors.WrapAndTrace(err)
+		}
+		return sshVal + hostSSHVal, nil
+	}
+
+	privateKeyPath = `"` + privateKeyPath + `"`
 	var hostSSHVal string
 	hostport := workspace.GetHostSSHPort()
 	hostuser := workspace.GetHostSSHUser()
@@ -691,26 +637,57 @@ func makeSSHConfigEntryV2(workspace entity.Workspace, privateKeyPath string, clo
 		}
 	}
 
-	val := fmt.Sprintf("%s%s", sshVal, hostSSHVal)
+	return sshVal + hostSSHVal, nil
+}
 
-	if !certRequired {
-		// use cert but have static key as fallback
-		if certMatch := makeCertMatchEntry(workspace, brevDir, supportsCertHook); certMatch != "" {
-			val = certMatch + val
-		}
+func makeDefaultSSHConfigEntry(workspace entity.Workspace, alias, privateKeyPath, cloudflaredBinaryPath string, supportsCertHook, certRequired bool) (string, error) {
+	projPath, err := workspace.GetProjectFolderPath()
+	if err != nil {
+		return "", breverrors.WrapAndTrace(err)
 	}
-	return val, nil
+	entry := SSHConfigEntryV2{
+		Alias:        alias,
+		IdentityFile: `"` + privateKeyPath + `"`,
+		User:         workspace.GetSSHUser(),
+		Dir:          projPath,
+		HostName:     workspace.GetSSHHostname(),
+		Port:         workspace.GetSSHPort(),
+	}
+	tmplStr, certTmpl := SSHConfigEntryTemplateV3, SSHCertRequiredTemplateV3
+	if workspace.SSHProxyHostname != "" {
+		entry.ProxyCommand = makeCloudflareSSHProxyCommand(cloudflaredBinaryPath, workspace.SSHProxyHostname)
+		tmplStr, certTmpl = SSHConfigEntryTemplateV2, SSHCertRequiredTemplateV2
+	}
+
+	brevDir := filepath.Dir(privateKeyPath)
+	if certRequired && supportsCertHook && workspace.SSHCertEligible && workspace.PortID != "" {
+		certKeyPath := sshcert.KeyPath(brevDir, workspace.ID)
+		entry.IdentityFile = strconv.Quote(certKeyPath)
+		entry.ExecCommand = strconv.Quote(makeMintCertExecCommand(workspace.ID, workspace.PortID, entry.User, certKeyPath))
+		tmplStr = certTmpl
+	}
+	tmpl, err := template.New(alias).Parse(tmplStr)
+	if err != nil {
+		return "", breverrors.WrapAndTrace(err)
+	}
+	config, err := tmplAndValToString(tmpl, entry)
+	if err != nil {
+		return "", breverrors.WrapAndTrace(err)
+	}
+	if !certRequired {
+		config = makeCertMatchEntry(workspace, alias, brevDir, supportsCertHook) + config
+	}
+	return config, nil
 }
 
 func makeCloudflareSSHProxyCommand(cloudflaredBinaryPath string, hostname string) string {
 	return fmt.Sprintf("%s access ssh --hostname %s", cloudflaredBinaryPath, hostname)
 }
 
-func makeCertMatchEntry(workspace entity.Workspace, brevDir string, supportsCertHook bool) string {
+func makeCertMatchEntry(workspace entity.Workspace, alias, brevDir string, supportsCertHook bool) string {
 	if !supportsCertHook || brevDir == "" || !workspace.SSHCertEligible || workspace.PortID == "" {
 		return ""
 	}
-	alias := string(workspace.GetLocalIdentifier())
 	certKeyPath := sshcert.KeyPath(brevDir, workspace.ID)
 	exec := makeMintCertExecCommand(workspace.ID, workspace.PortID, workspace.GetSSHUser(), certKeyPath)
 	return fmt.Sprintf("Match host %s exec %q\n  IdentityFile %q\n", alias, exec, certKeyPath)
