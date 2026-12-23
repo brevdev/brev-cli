@@ -113,8 +113,8 @@ func TestResolveWorkspaceSSHSelectsDefaultHostAliasOnlyForVMs(t *testing.T) {
 		{name: "Compose", build: &devplanev1.EnvironmentBuild{DockerCompose: &devplanev1.DockerComposeBuild{}}, wantDefault: true},
 		{name: "legacy VM", instanceType: &devplanev1.InstanceType{}, wantDefault: true},
 		{name: "Docker on VM", build: &devplanev1.EnvironmentBuild{Container: &devplanev1.ContainerBuild{}}, instanceType: &devplanev1.InstanceType{}},
-		{name: "container provider", instanceType: &devplanev1.InstanceType{IsContainer: true}},
-		{name: "legacy Verb", build: &devplanev1.EnvironmentBuild{Verb: &devplanev1.VerbBuild{}}, instanceType: &devplanev1.InstanceType{}},
+		{name: "container provider", build: &devplanev1.EnvironmentBuild{Vm: &devplanev1.VMBuild{}}, instanceType: &devplanev1.InstanceType{IsContainer: true}},
+		{name: "unrecognized build", build: &devplanev1.EnvironmentBuild{}, instanceType: &devplanev1.InstanceType{}},
 		{name: "unknown mode"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

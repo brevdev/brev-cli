@@ -142,8 +142,9 @@ func resolveWorkspaceSSH(
 	environment := environmentRes.Msg.GetEnvironment()
 	build := environment.GetBuild()
 	instanceType := environment.GetInstanceType()
-	workspace.HostSSHUsesDefault = !instanceType.GetIsContainer() && build.GetContainer() == nil && build.GetVerb() == nil &&
-		(instanceType != nil || build.GetVm() != nil || build.GetDockerCompose() != nil)
+	vmWithoutBuild := build == nil && instanceType != nil
+	workspace.HostSSHUsesDefault = !instanceType.GetIsContainer() &&
+		(build.GetVm() != nil || build.GetDockerCompose() != nil || vmWithoutBuild)
 	access := findUserSSHAccess(environment.GetSshAccess(), userID)
 	if access == nil {
 		return workspace, nil
