@@ -1385,6 +1385,7 @@ func (c *createContext) createWorkspace(name string, spec InstanceSpec) (*entity
 	// Apply launchable config or build mode
 	if c.opts.LaunchableID != "" {
 		applyLaunchableConfig(cwOptions, c.opts.LaunchableID, c.opts.LaunchableInfo, c.opts.ParameterBindings)
+		keepRequestedMinDisk(cwOptions, spec.DiskGB)
 	} else {
 		err := applyBuildMode(cwOptions, c.opts)
 		if err != nil {
@@ -1695,6 +1696,30 @@ func fetchPublicIP(client *http.Client, url string) (string, error) {
 		return "", fmt.Errorf("%s returned non-IP response: %q", url, ipStr)
 	}
 	return ipStr, nil
+}
+
+func keepRequestedMinDisk(cwOptions *store.CreateWorkspacesOptions, requestedGB float64) {
+	if requestedGB <= 0 {
+		return
+	}
+	if current, ok := parseStorageGB(cwOptions.DiskStorage); ok && current < requestedGB {
+		cwOptions.DiskStorage = fmt.Sprintf("%.0fGi", requestedGB)
+	}
+}
+
+func parseStorageGB(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	for _, suffix := range []string{"GiB", "GB", "Gi", "G"} {
+		if strings.HasSuffix(s, suffix) {
+			s = strings.TrimSuffix(s, suffix)
+			break
+		}
+	}
+	if s == "" {
+		return 0, true
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	return v, err == nil
 }
 
 // normalizeDiskStorage ensures a disk storage value has a Kubernetes quantity suffix.

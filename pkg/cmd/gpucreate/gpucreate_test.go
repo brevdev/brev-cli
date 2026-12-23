@@ -1657,3 +1657,61 @@ func TestCreateInstancesWithType(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateInstancesWithTypeKeepsMinDiskOverLaunchableStorage(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	ctx := &createContext{
+		t:     terminal.New(),
+		store: mock,
+		opts: GPUCreateOptions{
+			Count:        1,
+			Parallel:     1,
+			Name:         "jt-4",
+			LaunchableID: "env-abc",
+			LaunchableInfo: &store.LaunchableResponse{
+				ID:   "env-abc",
+				Name: "test-launchable",
+				CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{
+					CloudCredID:  "cc-from-launchable",
+					InstanceType: "n2-standard-4",
+					Storage:      "256",
+				},
+			},
+		},
+		org:              mock.Org,
+		piped:            true,
+		allInstanceTypes: &gpusearch.AllInstanceTypesResponse{},
+		logf:             func(string, ...interface{}) {},
+	}
+
+	result := ctx.createInstancesWithType(InstanceSpec{Type: "n2-standard-4", DiskGB: 500}, 0, 1)
+
+	assert.False(t, result.hadFailure)
+	require.Len(t, mock.CreatedOptions, 1)
+	assert.Equal(t, "500Gi", mock.CreatedOptions[0].DiskStorage)
+}
+
+func TestKeepRequestedMinDisk(t *testing.T) {
+	tests := []struct {
+		name      string
+		storage   string
+		requested float64
+		want      string
+	}{
+		{"launchable smaller than requested", "256Gi", 500, "500Gi"},
+		{"launchable bare number smaller than requested", "256", 500, "500Gi"},
+		{"launchable G suffix smaller than requested", "100G", 500, "500Gi"},
+		{"launchable larger than requested", "1000Gi", 500, "1000Gi"},
+		{"launchable has no storage", "", 500, "500Gi"},
+		{"unparseable launchable storage is kept", "1Ti", 500, "1Ti"},
+		{"no min-disk requested", "256Gi", 0, "256Gi"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cwOptions := &store.CreateWorkspacesOptions{DiskStorage: tt.storage}
+			keepRequestedMinDisk(cwOptions, tt.requested)
+			assert.Equal(t, tt.want, cwOptions.DiskStorage)
+		})
+	}
+}
