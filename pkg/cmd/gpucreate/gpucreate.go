@@ -661,7 +661,11 @@ func resolveInstanceTypes(cmd *cobra.Command, gpuCreateStore GPUCreateStore, opt
 	}
 
 	if filters.minDisk > 0 {
-		return applyMinDisk(gpuCreateStore, types, filters.minDisk)
+		specs, err := applyMinDisk(gpuCreateStore, types, filters.minDisk)
+		if err != nil {
+			return nil, err
+		}
+		return raiseToLaunchableDisk(specs, opts.LaunchableInfo), nil
 	}
 
 	return types, nil
@@ -1705,6 +1709,22 @@ func keepRequestedMinDisk(cwOptions *store.CreateWorkspacesOptions, requestedGB 
 	if current, ok := parseStorageGB(cwOptions.DiskStorage); ok && current < requestedGB {
 		cwOptions.DiskStorage = fmt.Sprintf("%.0fGi", requestedGB)
 	}
+}
+
+func raiseToLaunchableDisk(specs []InstanceSpec, info *store.LaunchableResponse) []InstanceSpec {
+	if info == nil {
+		return specs
+	}
+	launchableGB, ok := parseStorageGB(info.CreateWorkspaceRequest.Storage)
+	if !ok {
+		return specs
+	}
+	for i := range specs {
+		if specs[i].DiskGB < launchableGB {
+			specs[i].DiskGB = launchableGB
+		}
+	}
+	return specs
 }
 
 func parseStorageGB(s string) (float64, bool) {

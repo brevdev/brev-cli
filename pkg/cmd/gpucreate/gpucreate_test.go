@@ -17,6 +17,7 @@ import (
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/brevdev/brev-cli/pkg/terminal"
 	resty "github.com/go-resty/resty/v2"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1689,6 +1690,68 @@ func TestCreateInstancesWithTypeKeepsMinDiskOverLaunchableStorage(t *testing.T) 
 	assert.False(t, result.hadFailure)
 	require.Len(t, mock.CreatedOptions, 1)
 	assert.Equal(t, "500Gi", mock.CreatedOptions[0].DiskStorage)
+}
+
+func TestRaiseToLaunchableDisk(t *testing.T) {
+	launchable := func(storage string) *store.LaunchableResponse {
+		return &store.LaunchableResponse{
+			CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{Storage: storage},
+		}
+	}
+
+	tests := []struct {
+		name string
+		info *store.LaunchableResponse
+		want float64
+	}{
+		{"launchable disk larger than requested", launchable("1000"), 1000},
+		{"launchable disk with Gi suffix larger than requested", launchable("1000Gi"), 1000},
+		{"launchable disk smaller than requested", launchable("256"), 500},
+		{"launchable has no storage", launchable(""), 500},
+		{"unparseable launchable storage", launchable("1Ti"), 500},
+		{"no launchable", nil, 500},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			specs := raiseToLaunchableDisk([]InstanceSpec{{Type: "g5.xlarge", DiskGB: 500}}, tt.info)
+			assert.InDelta(t, tt.want, specs[0].DiskGB, 0.001)
+		})
+	}
+}
+
+func TestResolveInstanceTypesUsesLargerOfLaunchableAndMinDisk(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.InstanceTypes = &gpusearch.InstanceTypesResponse{
+		Items: []gpusearch.InstanceType{
+			{Type: "flex", SupportedStorage: []gpusearch.Storage{{MinSize: "120GiB", MaxSize: "2000GiB"}}},
+		},
+	}
+	launchable := func(storage string) GPUCreateOptions {
+		return GPUCreateOptions{
+			LaunchableID: "env-abc",
+			LaunchableInfo: &store.LaunchableResponse{
+				CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{Storage: storage},
+			},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		storage string
+		want    float64
+	}{
+		{"launchable disk larger than --min-disk", "1000", 1000},
+		{"launchable disk smaller than --min-disk", "256", 500},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			specs, err := resolveInstanceTypes(&cobra.Command{}, mock, launchable(tt.storage), []InstanceSpec{{Type: "flex"}}, &searchFilterFlags{minDisk: 500})
+			require.NoError(t, err)
+			assert.InDelta(t, tt.want, specs[0].DiskGB, 0.001)
+		})
+	}
 }
 
 func TestKeepRequestedMinDisk(t *testing.T) {
