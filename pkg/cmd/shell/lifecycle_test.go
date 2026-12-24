@@ -7,6 +7,7 @@ import (
 
 	nodev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 	"github.com/brevdev/brev-cli/pkg/auth"
+	"github.com/brevdev/brev-cli/pkg/cmd/util"
 	"github.com/brevdev/brev-cli/pkg/entity"
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/go-resty/resty/v2"
@@ -61,14 +62,15 @@ type shellSSHCall struct {
 }
 
 type shellTest struct {
-	store      *shellTestStore
-	runner     *shellRunner
-	events     []string
-	calls      []shellSSHCall
-	sshErrors  []error
-	refreshErr error
-	waitErr    error
-	tracked    []string
+	store       *shellTestStore
+	runner      *shellRunner
+	events      []string
+	calls       []shellSSHCall
+	sshErrors   []error
+	refreshErr  error
+	waitErr     error
+	noBrevEntry bool
+	tracked     []string
 }
 
 type testRefreshResult struct {
@@ -113,7 +115,13 @@ func newShellTest(t *testing.T) *shellTest {
 			}
 			return f.waitErr
 		},
-		printTarget: func(alias string) { f.events = append(f.events, "target:"+alias) },
+		requireTarget: func(alias string) (util.SSHTarget, error) {
+			if f.noBrevEntry {
+				return util.SSHTarget{}, errors.New("no Brev SSH config entry for " + alias)
+			}
+			return util.SSHTarget{Hostname: alias, FromBrevConfig: true}, nil
+		},
+		printTarget: func(target util.SSHTarget) { f.events = append(f.events, "target:"+target.Hostname) },
 		track:       func(w *entity.Workspace) { f.tracked = append(f.tracked, w.ID) },
 	}
 	return f
@@ -183,10 +191,29 @@ func TestShellRefreshesBeforeRetry(t *testing.T) {
 	assert.Equal(t, []shellSSHCall{{"my-gpu-host", true, false}, {"my-gpu-host", true, true}}, f.calls)
 	assert.Equal(t, []string{
 		"get:my-gpu", "list:org-1:my-gpu:lite", "get:ws-1", "target:my-gpu-host", "ssh:my-gpu-host",
-		"refresh-workspace:ws-1", "target:my-gpu-host", "wait:my-gpu-host",
-		"refresh-workspace:ws-1", "ssh:my-gpu-host",
+		"refresh-workspace:ws-1", "wait:my-gpu-host",
+		"refresh-workspace:ws-1", "target:my-gpu-host", "ssh:my-gpu-host",
 	}, f.events)
 	assert.Equal(t, []string{"ws-1"}, f.tracked)
+}
+
+func TestShellNeverConnectsWithoutBrevEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(f *shellTest) error
+	}{
+		{name: "workspace", run: func(f *shellTest) error { return f.runner.run("ws-1", false) }},
+		{name: "external node", run: func(f *shellTest) error { return f.runner.shellIntoExternalNode(testShellNode()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newShellTest(t)
+			f.noBrevEntry = true
+			err := tc.run(f)
+			require.ErrorContains(t, err, "no Brev SSH config entry for")
+			assert.Empty(t, f.calls)
+			assert.Empty(t, f.tracked)
+		})
+	}
 }
 
 func TestShellStopsOnRetryFailure(t *testing.T) {

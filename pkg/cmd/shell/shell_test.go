@@ -1,11 +1,16 @@
 package shell
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	nodev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 
 	"github.com/brevdev/brev-cli/pkg/cmd/util"
+	"github.com/brevdev/brev-cli/pkg/terminal"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func strPtr(s string) *string { return &s }
@@ -91,4 +96,29 @@ func TestResolveExternalNodeSSH_NoPorts(t *testing.T) {
 	if entry != nil {
 		t.Errorf("expected nil for node without ports, got %+v", entry)
 	}
+}
+
+type keyOnlyShellStore struct {
+	ShellStore
+	privateKeyPath string
+}
+
+func (s keyOnlyShellStore) GetPrivateKeyPath() (string, error) { return s.privateKeyPath, nil }
+
+func TestConnectWithExistingConfig_DoesNotConnectWithoutBrevEntry(t *testing.T) {
+	dir := t.TempDir()
+	connectionsFile := filepath.Join(dir, "connections")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-G\" ]; then\n" +
+		"echo 'user localuser'; echo 'hostname nemotron'; echo 'port 22'; echo 'identityfile ~/.ssh/id_rsa'\n" +
+		"exit 0\n" +
+		"fi\n" +
+		"echo connected >> " + connectionsFile + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755))
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	store := keyOnlyShellStore{privateKeyPath: filepath.Join(dir, ".brev", "brev.pem")}
+
+	assert.False(t, newShellRunner(terminal.New(), store).connectWithExistingConfig("nemotron", false))
+	assert.NoFileExists(t, connectionsFile, "a name with no Brev entry must not be connected to")
 }

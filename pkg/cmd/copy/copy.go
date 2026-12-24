@@ -139,7 +139,7 @@ func setupSSHConnection(t *terminal.Terminal, cstore CopyStore, workspace *entit
 	}
 
 	s := t.NewSpinner()
-	err = util.WaitForSSHToBeAvailable(sshName, s, func() error { return refresh.RunRefreshAsync(cstore).Await() })
+	err = util.WaitForSSHToBeAvailable(cstore, sshName, s, func() error { return refresh.RunRefreshAsync(cstore).Await() })
 	if err != nil {
 		return "", breverrors.WrapAndTrace(err)
 	}
@@ -337,7 +337,7 @@ func copyExternalNode(t *terminal.Terminal, cstore CopyStore, node *nodev1.Exter
 	}
 
 	s := t.NewSpinner()
-	err = util.WaitForSSHToBeAvailable(alias, s, func() error { return refresh.RunRefreshAsync(cstore).Await() })
+	err = util.WaitForSSHToBeAvailable(cstore, alias, s, func() error { return refresh.RunRefreshAsync(cstore).Await() })
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}

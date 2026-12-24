@@ -25,7 +25,6 @@ import (
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/brevdev/brev-cli/pkg/terminal"
 	uutil "github.com/brevdev/brev-cli/pkg/util"
-	"github.com/briandowns/spinner"
 	"github.com/hashicorp/go-multierror"
 	"github.com/samber/mo"
 
@@ -378,20 +377,6 @@ func openExternalNode(t *terminal.Terminal, tstore OpenStore, node *nodev1.Exter
 
 	_ = hello.SetHasRunOpen(true)
 
-	s := t.NewSpinner()
-	s.Start()
-	s.Suffix = "  checking if your node is ready..."
-	err = waitForSSHToBeAvailable(t, s, alias)
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-
-	editorName := getEditorName(editorType)
-	s.Suffix = fmt.Sprintf(" Node is ready. Opening %s", editorName)
-	time.Sleep(250 * time.Millisecond)
-	s.Stop()
-	t.Vprintf("\n")
-
 	return openEditorByType(t, editorType, alias, path, tstore)
 }
 
@@ -548,7 +533,22 @@ func handlePathError(tstore OpenStore, workspace *entity.Workspace, errMsg strin
 	return errors.New(errMsg)
 }
 
+func waitForSSHToBeAvailable(t *terminal.Terminal, keyStore util.BrevKeyStore, sshAlias string, refreshConfig func() error) error {
+	// Open can start a stopped instance, so allow more time for it to boot.
+	const maxAttempts = 160
+	err := util.WaitForSSHToBeAvailableWithLimit(keyStore, sshAlias, t.NewSpinner(), refreshConfig, maxAttempts)
+	return breverrors.WrapAndTrace(err)
+}
+
 func openEditorByType(t *terminal.Terminal, editorType string, sshAlias string, path string, tstore OpenStore) error {
+	err := waitForSSHToBeAvailable(t, tstore, sshAlias, func() error {
+		return refresh.RunRefresh(tstore)
+	})
+	if err != nil {
+		return err
+	}
+
+	t.Eprintf("Opening %s\n", getEditorName(editorType))
 	extensions := []string{"ms-vscode-remote.remote-ssh", "ms-toolsai.jupyter-keymap", "ms-python.python"}
 	switch editorType {
 	case EditorCursor:
@@ -603,55 +603,12 @@ func openEditorWithSSH(
 		return breverrors.WrapAndTrace(err)
 	}
 
-	s := t.NewSpinner()
-	s.Start()
-	s.Suffix = "  checking if your instance is ready..."
-	err = waitForSSHToBeAvailable(t, s, sshAlias)
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-
-	editorName := getEditorName(editorType)
-	s.Suffix = fmt.Sprintf(" Instance is ready. Opening %s 🤙", editorName)
-	time.Sleep(250 * time.Millisecond)
-	s.Stop()
-	t.Vprintf("\n")
-
 	err = openEditorByType(t, editorType, sshAlias, path, tstore)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 
 	return validateRemoteWorkspace(t, tstore, editorType, err)
-}
-
-func waitForSSHToBeAvailable(t *terminal.Terminal, s *spinner.Spinner, sshAlias string) error {
-	counter := 0
-	for {
-		cmd := exec.Command("ssh", "-o", "ConnectTimeout=3", sshAlias, "echo", " ")
-		out, err := cmd.CombinedOutput()
-		if err == nil {
-			return nil
-		}
-
-		outputStr := string(out)
-		lines := strings.Split(outputStr, "\n")
-		stdErr := outputStr
-		if len(lines) > 1 {
-			stdErr = lines[1]
-		}
-
-		if counter == 160 || !store.SatisfactorySSHErrMessage(stdErr) {
-			return breverrors.WrapAndTrace(errors.New("\n" + stdErr))
-		}
-
-		if counter == 10 {
-			s.Suffix = t.Green(" waiting for SSH connection to be available 🤙")
-		}
-
-		counter++
-		time.Sleep(1 * time.Second)
-	}
 }
 
 type vscodePathStore interface {
