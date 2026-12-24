@@ -110,7 +110,7 @@ func TestConnectWithExistingConfig_DoesNotConnectWithoutBrevEntry(t *testing.T) 
 	connectionsFile := filepath.Join(dir, "connections")
 	script := "#!/bin/sh\n" +
 		"if [ \"$1\" = \"-G\" ]; then\n" +
-		"echo 'user sschuur'; echo 'hostname nemotron'; echo 'port 22'; echo 'identityfile ~/.ssh/id_rsa'\n" +
+		"echo 'user localuser'; echo 'hostname nemotron'; echo 'port 22'; echo 'identityfile ~/.ssh/id_rsa'\n" +
 		"exit 0\n" +
 		"fi\n" +
 		"echo connected >> " + connectionsFile + "\n"

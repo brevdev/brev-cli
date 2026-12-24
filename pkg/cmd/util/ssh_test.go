@@ -185,43 +185,49 @@ func TestWaitForSSHToBeAvailable_FailsFastOnPermanentError(t *testing.T) {
 
 func TestWaitForSSHToBeAvailableTimesOutStuckSSHAttempt(t *testing.T) {
 	dir := t.TempDir()
-	fakeSSH := filepath.Join(dir, "ssh")
 	keyStore := brevKeyStore(dir)
-	err := os.WriteFile(fakeSSH, []byte("#!/bin/sh\n"+answerBrevConfigLookup(keyStore)+"exec sleep 5\n"), 0o755)
-	if err != nil {
-		t.Fatalf("write fake ssh: %v", err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	writeFakeSSH(t, dir, answerBrevConfigLookup(keyStore)+"exec sleep 5\n")
 
 	originalAttemptTimeout := sshAvailabilityAttemptTimeout
-	originalWaitDelay := sshAvailabilityWaitDelay
-	originalRetrySleep := sshAvailabilityRetrySleep
-	originalMaxAttempts := sshAvailabilityMaxAttempts
 	sshAvailabilityAttemptTimeout = 50 * time.Millisecond
-	sshAvailabilityWaitDelay = 50 * time.Millisecond
-	sshAvailabilityRetrySleep = 0
-	sshAvailabilityMaxAttempts = 0
-	t.Cleanup(func() {
-		sshAvailabilityAttemptTimeout = originalAttemptTimeout
-		sshAvailabilityWaitDelay = originalWaitDelay
-		sshAvailabilityRetrySleep = originalRetrySleep
-		sshAvailabilityMaxAttempts = originalMaxAttempts
-	})
+	t.Cleanup(func() { sshAvailabilityAttemptTimeout = originalAttemptTimeout })
 
 	s := spinner.New(spinner.CharSets[9], 100*time.Millisecond)
 	start := time.Now()
-	err = WaitForSSHToBeAvailable(keyStore, "slow-host", s, nil)
-	elapsed := time.Since(start)
+	err := WaitForSSHToBeAvailableWithLimit(keyStore, "slow-host", s, nil, 1)
 
-	if err == nil {
-		t.Fatal("expected stuck ssh attempt to fail")
-	}
-	if elapsed > 500*time.Millisecond {
-		t.Fatalf("expected stuck ssh attempt to be killed quickly, took %v", elapsed)
-	}
-	if !strings.Contains(err.Error(), "timed out after") {
-		t.Fatalf("expected timeout error, got %v", err)
-	}
+	require.ErrorContains(t, err, "SSH connection timed out after 50ms")
+	// Wall time also includes starting ssh -G before the connection timer.
+	assert.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestWaitForSSHToBeAvailable_RetriesStuckConfigLookup(t *testing.T) {
+	dir := t.TempDir()
+	writeFakeSSH(t, dir, `if [ "$1" = "-G" ]; then
+    echo lookup >> "$0.lookups"
+    echo "still waiting" >&2
+    exec sleep 5
+fi
+echo connected > "$0.connected"
+`)
+	originalTimeout := sshConfigLookupTimeout
+	originalSleep := sshAvailabilityRetrySleep
+	sshConfigLookupTimeout = time.Second
+	sshAvailabilityRetrySleep = 0
+	t.Cleanup(func() {
+		sshConfigLookupTimeout = originalTimeout
+		sshAvailabilityRetrySleep = originalSleep
+	})
+
+	s := spinner.New(spinner.CharSets[9], 100*time.Millisecond)
+	err := WaitForSSHToBeAvailableWithLimit(brevKeyStore(dir), "my-box", s, nil, 2)
+
+	require.ErrorContains(t, err, "after 2 attempts")
+	assert.Contains(t, err.Error(), "ssh -G timed out after 1s")
+	lookups, readErr := os.ReadFile(filepath.Join(dir, "ssh.lookups"))
+	require.NoError(t, readErr)
+	assert.Equal(t, "lookup\nlookup\n", string(lookups))
+	assert.NoFileExists(t, filepath.Join(dir, "ssh.connected"))
 }
 
 // captureStderr runs fn while capturing stderr.
@@ -298,7 +304,7 @@ func answerBrevConfigLookup(keyStore fakeKeyStore) string {
 }
 
 func answerDNSFallbackLookup(alias string) string {
-	return answerConfigLookup("user sschuur", "hostname "+alias, "port 22", "identityfile ~/.ssh/id_rsa", "identityfile ~/.ssh/id_ed25519")
+	return answerConfigLookup("user localuser", "hostname "+alias, "port 22", "identityfile ~/.ssh/id_rsa", "identityfile ~/.ssh/id_ed25519")
 }
 
 func reportOnConfigLookup(stderr string) string {
@@ -337,14 +343,34 @@ func TestResolveSSHTarget(t *testing.T) {
 		{
 			name:       "no entry falls back to DNS",
 			lookup:     func(fakeKeyStore) string { return answerDNSFallbackLookup("my-box") },
-			wantTarget: "sschuur@my-box:22",
+			wantTarget: "localuser@my-box:22",
+		},
+		{
+			name: "wildcard Brev key without a hostname override",
+			lookup: func(keyStore fakeKeyStore) string {
+				return answerConfigLookup("hostname my-box", "identityfile "+keyStore.privateKeyPath)
+			},
+			wantTarget: "my-box",
+		},
+		{
+			name: "case-only hostname change and disabled proxy",
+			lookup: func(keyStore fakeKeyStore) string {
+				return answerConfigLookup("hostname MY-BOX", "proxycommand none", "identityfile "+keyStore.privateKeyPath)
+			},
+			wantTarget: "MY-BOX",
+		},
+		{
+			name: "Brev key without a hostname or proxy",
+			lookup: func(keyStore fakeKeyStore) string {
+				return answerConfigLookup("identityfile " + keyStore.privateKeyPath)
+			},
 		},
 		{
 			name: "key from a directory that only shares the prefix",
 			lookup: func(keyStore fakeKeyStore) string {
-				return answerConfigLookup("hostname my-box", "identityfile "+filepath.Dir(keyStore.privateKeyPath)+"-old/brev.pem")
+				return answerConfigLookup("hostname host.example.com", "identityfile "+filepath.Dir(keyStore.privateKeyPath)+"-old/brev.pem")
 			},
-			wantTarget: "my-box",
+			wantTarget: "host.example.com",
 		},
 	}
 	for _, tt := range tests {
@@ -360,6 +386,22 @@ func TestResolveSSHTarget(t *testing.T) {
 			assert.Equal(t, tt.wantBrevConfig, target.FromBrevConfig)
 		})
 	}
+}
+
+func TestAttemptSSH_DisablesAnalyticsOnlyForConfigLookup(t *testing.T) {
+	dir := t.TempDir()
+	keyStore := brevKeyStore(dir)
+	t.Setenv("BREV_NO_ANALYTICS", "0")
+	writeFakeSSH(t, dir, `if [ "$1" = "-G" ] && [ "$BREV_NO_ANALYTICS" != "1" ]; then
+    echo "analytics enabled during lookup" >&2
+    exit 1
+fi
+`+answerBrevConfigLookup(keyStore)+`[ "$BREV_NO_ANALYTICS" = "0" ]`)
+
+	out, _, err := attemptSSH(keyStore, "my-box")
+
+	require.NoError(t, err, out)
+	assert.Equal(t, "0", os.Getenv("BREV_NO_ANALYTICS"))
 }
 
 func TestResolveSSHTarget_SurfacesSSHConfigErrors(t *testing.T) {
