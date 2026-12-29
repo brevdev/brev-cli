@@ -16,7 +16,6 @@ import (
 	"github.com/brevdev/brev-cli/pkg/analytics"
 	"github.com/brevdev/brev-cli/pkg/cmd/cmderrors"
 	"github.com/brevdev/brev-cli/pkg/cmd/completions"
-	"github.com/brevdev/brev-cli/pkg/cmd/hello"
 	"github.com/brevdev/brev-cli/pkg/cmd/refresh"
 	"github.com/brevdev/brev-cli/pkg/cmd/util"
 	"github.com/brevdev/brev-cli/pkg/entity"
@@ -336,10 +335,6 @@ func runOpenCommand(t *terminal.Terminal, tstore OpenStore, wsIDOrName string, s
 		return breverrors.WrapAndTrace(err)
 	}
 
-	err = hello.SetHasRunOpen(true)
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
 	err = openEditorWithSSH(t, string(localIdentifier), projPath, tstore, setupDoneString, editorType)
 	if err != nil {
 		if strings.Contains(err.Error(), `"code": executable file not found in $PATH`) {
@@ -375,8 +370,6 @@ func openExternalNode(t *terminal.Terminal, tstore OpenStore, node *nodev1.Exter
 	if directory != "" {
 		path = directory
 	}
-
-	_ = hello.SetHasRunOpen(true)
 
 	s := t.NewSpinner()
 	s.Start()

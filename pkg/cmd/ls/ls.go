@@ -19,7 +19,6 @@ import (
 
 	"github.com/brevdev/brev-cli/pkg/cmd/cmderrors"
 	"github.com/brevdev/brev-cli/pkg/cmd/gpusearch"
-	"github.com/brevdev/brev-cli/pkg/cmd/hello"
 	cmdutil "github.com/brevdev/brev-cli/pkg/cmd/util"
 	"github.com/brevdev/brev-cli/pkg/cmdcontext"
 	"github.com/brevdev/brev-cli/pkg/config"
@@ -45,7 +44,7 @@ type LsStore interface {
 	GetEnvironmentsByOrg(ctx context.Context, orgID string) ([]*devplanev1.Environment, error)
 	GetAuthTokens() (*entity.AuthTokens, error)
 	GetInstanceTypes(includeCPU bool) (*gpusearch.InstanceTypesResponse, error)
-	hello.HelloStore
+	GetCurrentUser() (*entity.User, error)
 }
 
 func NewCmdLs(t *terminal.Terminal, loginLsStore LsStore, noLoginLsStore LsStore) *cobra.Command {

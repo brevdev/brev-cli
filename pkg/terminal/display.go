@@ -4,10 +4,29 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/manifoldco/promptui"
 )
+
+func TypeItToMeUnskippable(s string) {
+	sRunes := []rune(s)
+	for i := 0; i < len(sRunes); i++ {
+		time.Sleep(37 * time.Millisecond)
+
+		fmt.Printf("%c", sRunes[i])
+	}
+}
+
+func TypeItToMeUnskippable27(s string) {
+	sRunes := []rune(s)
+	for i := 0; i < len(sRunes); i++ {
+		time.Sleep(27 * time.Millisecond)
+
+		fmt.Printf("%c", sRunes[i])
+	}
+}
 
 type PromptSelectContent struct {
 	ErrorMsg string

@@ -200,11 +200,7 @@ func (m *mockLoginStore) UserHomeDir() (string, error) {
 	return "/home/testuser", nil
 }
 
-func (m *mockLoginStore) GetAllWorkspaces(_ *store.GetWorkspacesOptions) ([]entity.Workspace, error) {
-	return nil, nil
-}
-func (m *mockLoginStore) GetCurrentWorkspaceID() (string, error) { return "", nil }
-func (m *mockLoginStore) GetWindowsDir() (string, error)         { return "", nil }
+func (m *mockLoginStore) GetWindowsDir() (string, error) { return "", nil }
 
 func TestRunLoginWithAPIKey_SavesKeyAndResolvedOrg(t *testing.T) {
 	auth := &mockLoginAuth{}

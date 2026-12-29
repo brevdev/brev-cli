@@ -11,7 +11,6 @@ import (
 	"github.com/brevdev/brev-cli/pkg/auth"
 	"github.com/brevdev/brev-cli/pkg/cmd/agentskill"
 	"github.com/brevdev/brev-cli/pkg/cmd/cmderrors"
-	"github.com/brevdev/brev-cli/pkg/cmd/hello"
 
 	"github.com/brevdev/brev-cli/pkg/cmd/register"
 	"github.com/brevdev/brev-cli/pkg/entity"
@@ -41,7 +40,6 @@ type LoginStore interface {
 	GetServerSockFile() string
 	GetWorkspaces(organizationID string, options *store.GetWorkspacesOptions) ([]entity.Workspace, error)
 	UpdateUser(userID string, updatedUser *entity.UpdateUser) (*entity.User, error)
-	hello.HelloStore
 	UserHomeDir() (string, error)
 }
 
@@ -93,9 +91,6 @@ func NewCmdLogin(t *terminal.Terminal, loginStore LoginStore, loginAuth Auth) *c
 			homeDir, homeErr := opts.LoginStore.UserHomeDir()
 			if homeErr == nil && agentskill.IsAnyAgentInstalled(homeDir) && !agentskill.IsSkillInstalled(homeDir) {
 				t.Vprintf("\n💡 Detected an AI coding agent. Run %s to enable natural-language commands.\n", t.Yellow("brev agent-skill install"))
-			}
-			if hello.ShouldWeRunOnboarding(loginStore) {
-				t.Vprintf("\n👋 New to Brev? Run %s for a guided walkthrough.\n", t.Yellow("brev hello"))
 			}
 			return nil
 		},

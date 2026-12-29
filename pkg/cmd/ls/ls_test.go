@@ -52,8 +52,7 @@ func TestApplyStatusesFeedsDisplayFromEnvironment(t *testing.T) {
 	assert.Equal(t, entity.Deploying, workspaces[2].Status)
 }
 
-// mockLsStore implements LsStore (including the embedded hello.HelloStore) for
-// testing the ls command routing without real API calls.
+// mockLsStore implements LsStore for testing ls command routing without real API calls.
 type mockLsStore struct {
 	user                 *entity.User
 	org                  *entity.Organization
@@ -114,16 +113,6 @@ func (m *mockLsStore) GetOrganizations(_ *store.GetOrganizationsOptions) ([]enti
 func (m *mockLsStore) GetInstanceTypes(_ bool) (*gpusearch.InstanceTypesResponse, error) {
 	return &gpusearch.InstanceTypesResponse{}, nil
 }
-
-// hello.HelloStore methods
-func (m *mockLsStore) GetAllWorkspaces(_ *store.GetWorkspacesOptions) ([]entity.Workspace, error) {
-	return m.workspaces, nil
-}
-
-func (m *mockLsStore) UpdateUser(_ string, _ *entity.UpdateUser) (*entity.User, error) {
-	return m.user, nil
-}
-func (m *mockLsStore) GetCurrentWorkspaceID() (string, error) { return "", nil }
 
 func newTestStore() *mockLsStore {
 	user := &entity.User{ID: "u1", Name: "Test User"}

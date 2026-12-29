@@ -15,7 +15,6 @@ import (
 	"github.com/brevdev/brev-cli/pkg/analytics"
 	"github.com/brevdev/brev-cli/pkg/auth"
 	"github.com/brevdev/brev-cli/pkg/cmd/completions"
-	"github.com/brevdev/brev-cli/pkg/cmd/hello"
 	"github.com/brevdev/brev-cli/pkg/cmd/refresh"
 	"github.com/brevdev/brev-cli/pkg/cmd/util"
 	"github.com/brevdev/brev-cli/pkg/entity"
@@ -307,12 +306,7 @@ func runSSHWithOptions(sshAlias string, host bool, printFailureAdvice bool) erro
 	sshCmd.Stdout = os.Stdout
 	sshCmd.Stdin = os.Stdin
 
-	err := hello.SetHasRunShell(true)
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-
-	err = sshCmd.Run()
+	err := sshCmd.Run()
 	if err != nil {
 		if !printFailureAdvice {
 			return breverrors.WrapAndTrace(err)
