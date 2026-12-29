@@ -17,6 +17,7 @@ import (
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/brevdev/brev-cli/pkg/terminal"
 	resty "github.com/go-resty/resty/v2"
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,6 +52,7 @@ type MockGPUCreateStore struct {
 	DeletedWorkspaceIDs       []string
 	FetchedLifeCycleScriptIDs []string
 	AllInstanceTypes          *gpusearch.AllInstanceTypesResponse // Replaces the default org instance-type listing when set
+	InstanceTypes             *gpusearch.InstanceTypesResponse
 }
 
 func NewMockGPUCreateStore() *MockGPUCreateStore {
@@ -153,6 +155,9 @@ func (m *MockGPUCreateStore) RedeemCouponCode(organizationID string, code string
 }
 
 func (m *MockGPUCreateStore) GetInstanceTypes(_ bool) (*gpusearch.InstanceTypesResponse, error) {
+	if m.InstanceTypes != nil {
+		return m.InstanceTypes, nil
+	}
 	// Return a default set of instance types for testing
 	return &gpusearch.InstanceTypesResponse{
 		Items: []gpusearch.InstanceType{
@@ -902,6 +907,70 @@ func TestGetFilteredInstanceTypesNoMatch(t *testing.T) {
 	assert.Len(t, specs, 0)
 }
 
+func TestApplyMinDisk(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.InstanceTypes = &gpusearch.InstanceTypesResponse{
+		Items: []gpusearch.InstanceType{
+			{Type: "flex", SupportedStorage: []gpusearch.Storage{{MinSize: "120GiB", MaxSize: "2000GiB"}}},
+			{Type: "fixed", SupportedStorage: []gpusearch.Storage{{Size: "256GiB"}}},
+			{Type: "nodisk"},
+		},
+	}
+
+	tests := []struct {
+		name    string
+		spec    InstanceSpec
+		minDisk float64
+		want    float64
+		wantErr bool
+	}{
+		{"flexible in range uses requested size", InstanceSpec{Type: "flex"}, 500, 500, false},
+		{"below flexible min uses min", InstanceSpec{Type: "flex"}, 50, 120, false},
+		{"above flexible max errors", InstanceSpec{Type: "flex"}, 5000, 0, true},
+		{"fixed disk large enough uses fixed size", InstanceSpec{Type: "fixed"}, 200, 256, false},
+		{"fixed disk too small errors", InstanceSpec{Type: "fixed"}, 500, 0, true},
+		{"stdin disk already large enough is kept", InstanceSpec{Type: "flex", DiskGB: 800}, 500, 800, false},
+		{"stdin disk too small is raised", InstanceSpec{Type: "flex", DiskGB: 200}, 500, 500, false},
+		{"type without disk info is left as-is", InstanceSpec{Type: "nodisk"}, 500, 0, false},
+		{"unknown type is left as-is", InstanceSpec{Type: "unknown"}, 500, 0, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			specs, err := applyMinDisk(mock, []InstanceSpec{tt.spec}, tt.minDisk)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, specs[0].DiskGB)
+		})
+	}
+}
+
+func TestApplyMinDiskSkipsUnsupportedTypes(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.InstanceTypes = &gpusearch.InstanceTypesResponse{
+		Items: []gpusearch.InstanceType{
+			{Type: "flex", SupportedStorage: []gpusearch.Storage{{MinSize: "120GiB", MaxSize: "2000GiB"}}},
+			{Type: "fixed", SupportedStorage: []gpusearch.Storage{{Size: "256GiB"}}},
+		},
+	}
+
+	t.Run("skips type that cannot fit and keeps the rest", func(t *testing.T) {
+		specs, err := applyMinDisk(mock, []InstanceSpec{{Type: "fixed"}, {Type: "flex"}}, 500)
+		require.NoError(t, err)
+		require.Len(t, specs, 1)
+		assert.Equal(t, "flex", specs[0].Type)
+		assert.Equal(t, 500.0, specs[0].DiskGB)
+	})
+
+	t.Run("errors when no type can fit", func(t *testing.T) {
+		_, err := applyMinDisk(mock, []InstanceSpec{{Type: "fixed"}}, 500)
+		assert.Error(t, err)
+	})
+}
+
 // TestParseTableInput covers both `brev search` table shapes (GPU and CPU).
 func TestParseTableInput(t *testing.T) {
 	cases := []struct {
@@ -1586,6 +1655,126 @@ func TestCreateInstancesWithType(t *testing.T) {
 			if tc.wantHadFail {
 				assert.NoError(t, result.fatalError, "per-type failure should not be fatal — caller may try the next type")
 			}
+		})
+	}
+}
+
+func TestCreateInstancesWithTypeKeepsMinDiskOverLaunchableStorage(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	ctx := &createContext{
+		t:     terminal.New(),
+		store: mock,
+		opts: GPUCreateOptions{
+			Count:        1,
+			Parallel:     1,
+			Name:         "jt-4",
+			LaunchableID: "env-abc",
+			LaunchableInfo: &store.LaunchableResponse{
+				ID:   "env-abc",
+				Name: "test-launchable",
+				CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{
+					CloudCredID:  "cc-from-launchable",
+					InstanceType: "n2-standard-4",
+					Storage:      "256",
+				},
+			},
+		},
+		org:              mock.Org,
+		piped:            true,
+		allInstanceTypes: &gpusearch.AllInstanceTypesResponse{},
+		logf:             func(string, ...interface{}) {},
+	}
+
+	result := ctx.createInstancesWithType(InstanceSpec{Type: "n2-standard-4", DiskGB: 500}, 0, 1)
+
+	assert.False(t, result.hadFailure)
+	require.Len(t, mock.CreatedOptions, 1)
+	assert.Equal(t, "500Gi", mock.CreatedOptions[0].DiskStorage)
+}
+
+func TestRaiseToLaunchableDisk(t *testing.T) {
+	launchable := func(storage string) *store.LaunchableResponse {
+		return &store.LaunchableResponse{
+			CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{Storage: storage},
+		}
+	}
+
+	tests := []struct {
+		name string
+		info *store.LaunchableResponse
+		want float64
+	}{
+		{"launchable disk larger than requested", launchable("1000"), 1000},
+		{"launchable disk with Gi suffix larger than requested", launchable("1000Gi"), 1000},
+		{"launchable disk smaller than requested", launchable("256"), 500},
+		{"launchable has no storage", launchable(""), 500},
+		{"unparseable launchable storage", launchable("1Ti"), 500},
+		{"no launchable", nil, 500},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			specs := raiseToLaunchableDisk([]InstanceSpec{{Type: "g5.xlarge", DiskGB: 500}}, tt.info)
+			assert.InDelta(t, tt.want, specs[0].DiskGB, 0.001)
+		})
+	}
+}
+
+func TestResolveInstanceTypesUsesLargerOfLaunchableAndMinDisk(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.InstanceTypes = &gpusearch.InstanceTypesResponse{
+		Items: []gpusearch.InstanceType{
+			{Type: "flex", SupportedStorage: []gpusearch.Storage{{MinSize: "120GiB", MaxSize: "2000GiB"}}},
+		},
+	}
+	launchable := func(storage string) GPUCreateOptions {
+		return GPUCreateOptions{
+			LaunchableID: "env-abc",
+			LaunchableInfo: &store.LaunchableResponse{
+				CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{Storage: storage},
+			},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		storage string
+		want    float64
+	}{
+		{"launchable disk larger than --min-disk", "1000", 1000},
+		{"launchable disk smaller than --min-disk", "256", 500},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			specs, err := resolveInstanceTypes(&cobra.Command{}, mock, launchable(tt.storage), []InstanceSpec{{Type: "flex"}}, &searchFilterFlags{minDisk: 500})
+			require.NoError(t, err)
+			assert.InDelta(t, tt.want, specs[0].DiskGB, 0.001)
+		})
+	}
+}
+
+func TestKeepRequestedMinDisk(t *testing.T) {
+	tests := []struct {
+		name      string
+		storage   string
+		requested float64
+		want      string
+	}{
+		{"launchable smaller than requested", "256Gi", 500, "500Gi"},
+		{"launchable bare number smaller than requested", "256", 500, "500Gi"},
+		{"launchable G suffix smaller than requested", "100G", 500, "500Gi"},
+		{"launchable larger than requested", "1000Gi", 500, "1000Gi"},
+		{"launchable has no storage", "", 500, "500Gi"},
+		{"unparseable launchable storage is kept", "1Ti", 500, "1Ti"},
+		{"no min-disk requested", "256Gi", 0, "256Gi"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cwOptions := &store.CreateWorkspacesOptions{DiskStorage: tt.storage}
+			keepRequestedMinDisk(cwOptions, tt.requested)
+			assert.Equal(t, tt.want, cwOptions.DiskStorage)
 		})
 	}
 }
