@@ -24,7 +24,6 @@ import (
 	"github.com/brevdev/brev-cli/pkg/cmd/gpusearch"
 	"github.com/brevdev/brev-cli/pkg/cmd/grantssh"
 	"github.com/brevdev/brev-cli/pkg/cmd/healthcheck"
-	"github.com/brevdev/brev-cli/pkg/cmd/hello"
 	"github.com/brevdev/brev-cli/pkg/cmd/invite"
 	"github.com/brevdev/brev-cli/pkg/cmd/launch"
 	"github.com/brevdev/brev-cli/pkg/cmd/login"
@@ -232,9 +231,6 @@ func NewBrevCommand() *cobra.Command { //nolint:funlen,gocognit,gocyclo // defin
 				if err != nil {
 					return breverrors.WrapAndTrace(err)
 				}
-				if hello.ShouldWeRunOnboarding(noLoginCmdStore) {
-					t.Vprintf("\n👋 New to Brev? Run %s for a guided walkthrough.\n", t.Yellow("brev hello"))
-				}
 				return nil
 			}
 		},
@@ -251,8 +247,6 @@ func NewBrevCommand() *cobra.Command { //nolint:funlen,gocognit,gocyclo // defin
 	cobra.AddTemplateFunc("organizationCommands", organizationCommands)
 	cobra.AddTemplateFunc("hasConfigurationCommands", hasConfigurationCommands)
 	cobra.AddTemplateFunc("configurationCommands", configurationCommands)
-	cobra.AddTemplateFunc("hasQuickstartCommands", hasQuickstartCommands)
-	cobra.AddTemplateFunc("quickstartCommands", quickstartCommands)
 	cobra.AddTemplateFunc("hasDebugCommands", hasDebugCommands)
 	cobra.AddTemplateFunc("debugCommands", debugCommands)
 
@@ -306,7 +300,6 @@ func createCmdTree(cmd *cobra.Command, t *terminal.Terminal, loginCmdStore *stor
 	// user
 	cmd.AddCommand(login.NewCmdLogin(t, noLoginCmdStore, loginAuth))
 	cmd.AddCommand(logout.NewCmdLogout(loginAuth, noLoginCmdStore))
-	cmd.AddCommand(hello.NewCmdHello(t, noLoginCmdStore))
 	cmd.AddCommand(configureenvvars.NewCmdConfigureEnvVars(t, loginCmdStore))
 	cmd.AddCommand(analyticscmd.NewCmdAnalytics(t))
 
@@ -372,10 +365,6 @@ func hasConfigurationCommands(cmd *cobra.Command) bool {
 	return len(configurationCommands(cmd)) > 0
 }
 
-func hasQuickstartCommands(cmd *cobra.Command) bool {
-	return len(quickstartCommands(cmd)) > 0
-}
-
 func hasDebugCommands(cmd *cobra.Command) bool {
 	return len(debugCommands(cmd)) > 0
 }
@@ -434,16 +423,6 @@ func configurationCommands(cmd *cobra.Command) []*cobra.Command {
 	return cmds
 }
 
-func quickstartCommands(cmd *cobra.Command) []*cobra.Command {
-	cmds := []*cobra.Command{}
-	for _, sub := range cmd.Commands() {
-		if isQuickstartCommand(sub) {
-			cmds = append(cmds, sub)
-		}
-	}
-	return cmds
-}
-
 func debugCommands(cmd *cobra.Command) []*cobra.Command {
 	cmds := []*cobra.Command{}
 	for _, sub := range cmd.Commands() {
@@ -489,11 +468,6 @@ func isConfigurationCommand(cmd *cobra.Command) bool {
 	return ok
 }
 
-func isQuickstartCommand(cmd *cobra.Command) bool {
-	_, ok := cmd.Annotations["quickstart"]
-	return ok
-}
-
 func isDebugCommand(cmd *cobra.Command) bool {
 	_, ok := cmd.Annotations["debug"]
 	return ok
@@ -513,13 +487,6 @@ Aliases:
 
 Examples:
 {{.Example}}{{end}}{{if .HasAvailableSubCommands}}
-
-{{- if hasQuickstartCommands . }}
-
-Quick Start:
-{{- range quickstartCommands . }}
-  {{rpad .Name .NamePadding }} {{.Short}}
-{{- end}}{{- end}}
 
 {{- if or (hasWorkspaceCommands .) (hasProviderDependentCommands .) }}
 
