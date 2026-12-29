@@ -1,6 +1,7 @@
 package util
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -194,7 +195,7 @@ func TestWaitForSSHToBeAvailableTimesOutStuckSSHAttempt(t *testing.T) {
 
 	s := spinner.New(spinner.CharSets[9], 100*time.Millisecond)
 	start := time.Now()
-	err := WaitForSSHToBeAvailableWithLimit(keyStore, "slow-host", s, nil, 1)
+	err := WaitForSSHToBeAvailableWithLimit(t.Context(), keyStore, "slow-host", s, nil, 1)
 
 	require.ErrorContains(t, err, "SSH connection timed out after 50ms")
 	// Wall time also includes starting ssh -G before the connection timer.
@@ -220,7 +221,7 @@ echo connected > "$0.connected"
 	})
 
 	s := spinner.New(spinner.CharSets[9], 100*time.Millisecond)
-	err := WaitForSSHToBeAvailableWithLimit(brevKeyStore(dir), "my-box", s, nil, 2)
+	err := WaitForSSHToBeAvailableWithLimit(t.Context(), brevKeyStore(dir), "my-box", s, nil, 2)
 
 	require.ErrorContains(t, err, "after 2 attempts")
 	assert.Contains(t, err.Error(), "ssh -G timed out after 1s")
@@ -228,6 +229,38 @@ echo connected > "$0.connected"
 	require.NoError(t, readErr)
 	assert.Equal(t, "lookup\nlookup\n", string(lookups))
 	assert.NoFileExists(t, filepath.Join(dir, "ssh.connected"))
+}
+
+func TestSSHWaitDeadline(t *testing.T) {
+	originalSleep := sshAvailabilityRetrySleep
+	sshAvailabilityRetrySleep = 5 * time.Second
+	t.Cleanup(func() { sshAvailabilityRetrySleep = originalSleep })
+
+	for _, tt := range []struct {
+		name   string
+		script func(fakeKeyStore) string
+	}{
+		{"config lookup", func(fakeKeyStore) string { return "exec sleep 5\n" }},
+		{"connection", func(key fakeKeyStore) string { return answerBrevConfigLookup(key) + "exec sleep 5\n" }},
+		{"retry delay", func(key fakeKeyStore) string {
+			return answerBrevConfigLookup(key) + "echo 'Connection refused' >&2\nexit 255\n"
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			key := brevKeyStore(dir)
+			writeFakeSSH(t, dir, tt.script(key))
+			s := spinner.New(spinner.CharSets[9], 100*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+
+			start := time.Now()
+			err := WaitForSSHToBeAvailableWithLimit(ctx, key, "my-box", s, nil, 160)
+
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Less(t, time.Since(start), 3*time.Second)
+		})
+	}
 }
 
 // captureStderr runs fn while capturing stderr.
@@ -388,19 +421,19 @@ func TestResolveSSHTarget(t *testing.T) {
 	}
 }
 
-func TestAttemptSSH_DisablesAnalyticsOnlyForConfigLookup(t *testing.T) {
+func TestAttemptSSH_DisablesAnalyticsForBothChecks(t *testing.T) {
 	dir := t.TempDir()
 	keyStore := brevKeyStore(dir)
 	t.Setenv("BREV_NO_ANALYTICS", "0")
-	writeFakeSSH(t, dir, `if [ "$1" = "-G" ] && [ "$BREV_NO_ANALYTICS" != "1" ]; then
-    echo "analytics enabled during lookup" >&2
-    exit 1
-fi
-`+answerBrevConfigLookup(keyStore)+`[ "$BREV_NO_ANALYTICS" = "0" ]`)
+	writeFakeSSH(t, dir, `echo "$1 $BREV_NO_ANALYTICS" >> "$0.checks"
+`+answerBrevConfigLookup(keyStore)+"exit 0\n")
 
-	out, _, err := attemptSSH(keyStore, "my-box")
+	out, _, err := attemptSSH(t.Context(), keyStore, "my-box")
 
 	require.NoError(t, err, out)
+	checks, err := os.ReadFile(filepath.Join(dir, "ssh.checks"))
+	require.NoError(t, err)
+	assert.Equal(t, "-G 1\n-T 1\n", string(checks))
 	assert.Equal(t, "0", os.Getenv("BREV_NO_ANALYTICS"))
 }
 
@@ -455,7 +488,8 @@ func TestWaitForSSHToBeAvailable_NeverConnectsWithoutBrevEntry(t *testing.T) {
 	})
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no SSH address for nemotron yet")
+	assert.Contains(t, err.Error(), "no Brev SSH config entry for nemotron")
+	assert.NotContains(t, err.Error(), "provisioning")
 	assert.Equal(t, 2, refreshes, "the config must be regenerated between attempts")
 	assert.NoFileExists(t, connectionsFile, "a name with no Brev entry must never be connected to")
 }

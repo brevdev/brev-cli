@@ -2,6 +2,7 @@ package open
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -284,15 +285,13 @@ func runOpenCommand(t *terminal.Terminal, tstore OpenStore, wsIDOrName string, s
 	}
 	// todo check if workspace is stopped and start if it if it is stopped
 	fmt.Println("finding your instance...")
-	res := refresh.RunRefreshAsync(tstore)
 	target, err := util.ResolveWorkspaceOrNode(tstore, wsIDOrName)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 	if target.Node != nil {
-		// Await refresh so SSH config entries are written for the node.
-		if awaitErr := res.Await(); awaitErr != nil {
-			return breverrors.WrapAndTrace(awaitErr)
+		if err := refresh.RunRefresh(tstore); err != nil {
+			return breverrors.WrapAndTrace(err)
 		}
 		return openExternalNode(t, tstore, target.Node, directory, editorType)
 	}
@@ -330,16 +329,11 @@ func runOpenCommand(t *terminal.Terminal, tstore OpenStore, wsIDOrName string, s
 		localIdentifier = workspace.GetHostIdentifier()
 	}
 
-	err = res.Await()
-	if err != nil {
-		return breverrors.WrapAndTrace(err)
-	}
-
 	err = hello.SetHasRunOpen(true)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
-	err = openEditorWithSSH(t, string(localIdentifier), projPath, tstore, setupDoneString, editorType)
+	err = openEditorWithSSH(t, workspace.ID, string(localIdentifier), projPath, tstore, setupDoneString, editorType)
 	if err != nil {
 		if strings.Contains(err.Error(), `"code": executable file not found in $PATH`) {
 			errMsg := "code\": executable file not found in $PATH\n\nadd 'code' to your $PATH to open VS Code from the terminal\n\texport PATH=\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin:$PATH\""
@@ -377,7 +371,9 @@ func openExternalNode(t *terminal.Terminal, tstore OpenStore, node *nodev1.Exter
 
 	_ = hello.SetHasRunOpen(true)
 
-	return openEditorByType(t, editorType, alias, path, tstore)
+	return openEditorByType(t, editorType, alias, path, tstore, func(context.Context) error {
+		return refresh.RunRefresh(tstore)
+	})
 }
 
 func pushOpenAnalytics(tstore OpenStore, workspace *entity.Workspace) error {
@@ -533,18 +529,24 @@ func handlePathError(tstore OpenStore, workspace *entity.Workspace, errMsg strin
 	return errors.New(errMsg)
 }
 
-func waitForSSHToBeAvailable(t *terminal.Terminal, keyStore util.BrevKeyStore, sshAlias string, refreshConfig func() error) error {
-	// Open can start a stopped instance, so allow more time for it to boot.
+const openSSHWaitTimeout = 5 * time.Minute
+
+func waitForSSHToBeAvailable(t *terminal.Terminal, keyStore util.BrevKeyStore, sshAlias string, refreshConfig func(context.Context) error, timeout time.Duration) error {
+	// Open can start a stopped instance. Bound the wait for SSH separately
+	// from the time it takes the instance to reach RUNNING.
 	const maxAttempts = 160
-	err := util.WaitForSSHToBeAvailableWithLimit(keyStore, sshAlias, t.NewSpinner(), refreshConfig, maxAttempts)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	err := util.WaitForSSHToBeAvailableWithLimit(ctx, keyStore, sshAlias, t.NewSpinner(), refreshConfig, maxAttempts)
+	if ctx.Err() == context.DeadlineExceeded {
+		return breverrors.NewValidationError(fmt.Sprintf("timed out after %s waiting for SSH to %s; check the instance with: brev ls", timeout, sshAlias))
+	}
 	return breverrors.WrapAndTrace(err)
 }
 
-func openEditorByType(t *terminal.Terminal, editorType string, sshAlias string, path string, tstore OpenStore) error {
-	err := waitForSSHToBeAvailable(t, tstore, sshAlias, func() error {
-		return refresh.RunRefresh(tstore)
-	})
-	if err != nil {
+func openEditorByType(t *terminal.Terminal, editorType string, sshAlias string, path string, tstore OpenStore, refreshConfig func(context.Context) error) error {
+	if err := waitForSSHToBeAvailable(t, tstore, sshAlias, refreshConfig, openSSHWaitTimeout); err != nil {
 		return err
 	}
 
@@ -591,24 +593,49 @@ func validateRemoteWorkspace(t *terminal.Terminal, tstore OpenStore, editorType 
 
 func openEditorWithSSH(
 	t *terminal.Terminal,
+	workspaceID string,
 	sshAlias string,
 	path string,
 	tstore OpenStore,
 	_ string,
 	editorType string,
 ) error {
-	res := refresh.RunRefreshAsync(tstore)
-	err := res.Await()
-	if err != nil {
+	// Do one full refresh after startup, including the Windows config on WSL.
+	if err := refresh.RunRefresh(tstore); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 
-	err = openEditorByType(t, editorType, sshAlias, path, tstore)
+	retryRefresh := workspaceSSHRefresh(workspaceID, tstore.GetWorkspace, func(workspace entity.Workspace) error {
+		return refresh.RunRefreshWorkspace(tstore, workspace)
+	})
+	err := openEditorByType(t, editorType, sshAlias, path, tstore, retryRefresh)
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 
 	return validateRemoteWorkspace(t, tstore, editorType, err)
+}
+
+// Re-fetch by ID on each retry. An address can appear after the instance
+// first reports RUNNING, and the SSH alias may include the -host suffix.
+func workspaceSSHRefresh(
+	workspaceID string,
+	getWorkspace func(string) (*entity.Workspace, error),
+	update func(entity.Workspace) error,
+) func(context.Context) error {
+	return func(ctx context.Context) error {
+		workspace, err := getWorkspace(workspaceID)
+		if err != nil {
+			return breverrors.WrapAndTrace(err)
+		}
+		if ctx.Err() != nil {
+			return breverrors.WrapAndTrace(ctx.Err())
+		}
+		if err := util.RequireRunning(workspace); err != nil {
+			return breverrors.WrapAndTrace(err)
+		}
+		return update(*workspace)
+	}
 }
 
 type vscodePathStore interface {

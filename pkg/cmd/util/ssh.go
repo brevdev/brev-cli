@@ -44,71 +44,106 @@ func RequireRunning(workspace *entity.Workspace) error {
 	}
 }
 
+const defaultSSHAttempts = 3
+
 // WaitForSSHToBeAvailable tries up to three times, refreshing missing SSH entries.
 func WaitForSSHToBeAvailable(keyStore BrevKeyStore, sshAlias string, s *spinner.Spinner, refreshConfig func() error) error {
-	return WaitForSSHToBeAvailableWithLimit(keyStore, sshAlias, s, refreshConfig, 3)
+	var refresh func(context.Context) error
+	if refreshConfig != nil {
+		refresh = func(context.Context) error { return refreshConfig() }
+	}
+	return WaitForSSHToBeAvailableWithLimit(context.Background(), keyStore, sshAlias, s, refresh, defaultSSHAttempts)
 }
 
-// WaitForSSHToBeAvailableWithLimit shares maxAttempts between missing entries
-// and transient connection failures. A workspace can be RUNNING before its SSH
-// endpoint is published, so regenerate the config when the alias is missing.
-func WaitForSSHToBeAvailableWithLimit(keyStore BrevKeyStore, sshAlias string, s *spinner.Spinner, refreshConfig func() error, maxAttempts int) error {
+// WaitForSSHToBeAvailableWithLimit lets open wait longer for a host to come
+// online. A missing config entry still gets only the usual three attempts.
+func WaitForSSHToBeAvailableWithLimit(ctx context.Context, keyStore BrevKeyStore, sshAlias string, s *spinner.Spinner, refreshConfig func(context.Context) error, maxAttempts int) error {
 	s.Suffix = " waiting for SSH connection to be available"
 	s.Start()
 	defer s.Stop()
-	for attempt := 1; ; attempt++ {
-		out, timedOut, err := attemptSSH(keyStore, sshAlias)
+	missingAttempts := 0
+	for attempt := 1; ctx.Err() == nil; attempt++ {
+		out, timedOut, err := attemptSSH(ctx, keyStore, sshAlias)
+		if ctx.Err() != nil {
+			break
+		}
 		if err == nil {
 			return nil
 		}
 
-		stdErr := strings.TrimSpace(out)
-		if stdErr == "" {
-			stdErr = err.Error()
+		// A running instance can already have an entry while its address is
+		// still unpublished. Only count consecutive missing entries here.
+		missing := errors.Is(err, errNoBrevSSHEntry)
+		if missing {
+			missingAttempts++
+		} else {
+			missingAttempts = 0
+		}
+		needsRefresh := missing || sshAliasUnresolved(out)
+		if !needsRefresh && !timedOut && !store.SatisfactorySSHErrMessage(out) {
+			return breverrors.NewValidationError("\n" + out)
 		}
 
-		aliasUnresolved := errors.Is(err, errNoBrevSSHEntry) || sshAliasUnresolved(stdErr)
-		// A failure that will not resolve by waiting (bad credentials, host key
-		// mismatch) fails immediately. It is expected, so print it cleanly
-		// rather than dumping a stack trace.
-		if !aliasUnresolved && !timedOut && !store.SatisfactorySSHErrMessage(stdErr) {
-			return breverrors.NewValidationError("\n" + stdErr)
+		if attempt >= maxAttempts || missingAttempts >= defaultSSHAttempts {
+			return sshWaitError(sshAlias, attempt, missing, out)
 		}
 
-		if attempt >= maxAttempts {
-			if errors.Is(err, errNoBrevSSHEntry) && out != "" {
-				return breverrors.NewValidationError(withSSHConfigStderr(
-					fmt.Sprintf("no Brev SSH config entry for %s", sshAlias), out))
-			}
-			if aliasUnresolved {
-				return breverrors.NewValidationError(fmt.Sprintf(
-					"no SSH address for %s yet; it is probably still provisioning — try again shortly", sshAlias))
-			}
-			return breverrors.NewValidationError(fmt.Sprintf(
-				"SSH to %s was not available after %d attempts: %s\ncheck the instance with: brev ls",
-				sshAlias, attempt, stdErr))
+		if needsRefresh && refreshConfig != nil {
+			refreshSSHConfig(ctx, sshAlias, refreshConfig)
 		}
-
-		// The endpoint has not been published yet, so the config needs
-		// regenerating before the next attempt can possibly succeed.
-		if aliasUnresolved && refreshConfig != nil {
-			if refreshErr := refreshConfig(); refreshErr != nil {
-				// Best effort: the next attempt reports the real problem.
-				log.Printf("ssh: could not refresh config for %s: %v", sshAlias, refreshErr)
-			}
+		if ctx.Err() != nil {
+			break
 		}
-
 		s.Stop()
 		_, _ = fmt.Fprintf(s.Writer, "still waiting for SSH connection (attempt %d failed; retrying)\n", attempt)
-		time.Sleep(sshAvailabilityRetrySleep)
-		s.Start()
+		select {
+		case <-ctx.Done():
+			return breverrors.WrapAndTrace(ctx.Err())
+		case <-time.After(sshAvailabilityRetrySleep):
+			s.Start()
+		}
+	}
+	return breverrors.WrapAndTrace(ctx.Err())
+}
+
+func sshWaitError(sshAlias string, attempt int, missing bool, stdErr string) error {
+	if missing {
+		return breverrors.NewValidationError(withSSHConfigStderr(
+			fmt.Sprintf("no Brev SSH config entry for %s", sshAlias), stdErr))
+	}
+	if sshAliasUnresolved(stdErr) {
+		return breverrors.NewValidationError(fmt.Sprintf(
+			"no SSH address for %s yet; it is probably still provisioning — try again shortly", sshAlias))
+	}
+	return breverrors.NewValidationError(fmt.Sprintf(
+		"SSH to %s was not available after %d attempts: %s\ncheck the instance with: brev ls",
+		sshAlias, attempt, stdErr))
+}
+
+// Refresh is best effort. Some store calls cannot be canceled, so a bounded
+// wait must be able to return even if a refresh is still in progress.
+func refreshSSHConfig(ctx context.Context, sshAlias string, refresh func(context.Context) error) {
+	var err error
+	if ctx.Done() == nil {
+		err = refresh(ctx)
+	} else {
+		done := make(chan error, 1)
+		go func() { done <- refresh(ctx) }()
+		select {
+		case err = <-done:
+		case <-ctx.Done():
+			return
+		}
+	}
+	if err != nil {
+		log.Printf("ssh: could not refresh config for %s: %v", sshAlias, err)
 	}
 }
 
 var errNoBrevSSHEntry = errors.New("no Brev SSH config entry")
 
-func attemptSSH(keyStore BrevKeyStore, sshAlias string) (string, bool, error) {
-	target, err := ResolveSSHTarget(keyStore, sshAlias)
+func attemptSSH(parent context.Context, keyStore BrevKeyStore, sshAlias string) (string, bool, error) {
+	target, err := resolveSSHTarget(parent, keyStore, sshAlias)
 	if err != nil {
 		return err.Error(), errors.Is(err, context.DeadlineExceeded), err
 	}
@@ -116,7 +151,7 @@ func attemptSSH(keyStore BrevKeyStore, sshAlias string) (string, bool, error) {
 		return target.Stderr, false, errNoBrevSSHEntry
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), sshAvailabilityAttemptTimeout)
+	ctx, cancel := context.WithTimeout(parent, sshAvailabilityAttemptTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ssh",
 		"-T",
@@ -129,12 +164,17 @@ func attemptSSH(keyStore BrevKeyStore, sshAlias string) (string, bool, error) {
 		sshAlias,
 		"true",
 	)
+	cmd.Env = append(os.Environ(), "BREV_NO_ANALYTICS=1")
 	cmd.WaitDelay = sshAvailabilityWaitDelay
 	out, err := cmd.CombinedOutput()
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Sprintf("SSH connection timed out after %s", sshAvailabilityAttemptTimeout), true, breverrors.WrapAndTrace(ctx.Err())
 	}
-	return string(out), false, breverrors.WrapAndTrace(err)
+	message := strings.TrimSpace(string(out))
+	if message == "" && err != nil {
+		message = err.Error()
+	}
+	return message, false, breverrors.WrapAndTrace(err)
 }
 
 func sshAliasUnresolved(stdErr string) bool {
@@ -173,10 +213,7 @@ func (t SSHTarget) hasProxyCommand() bool {
 }
 
 func ResolveSSHTarget(keyStore BrevKeyStore, sshAlias string) (SSHTarget, error) {
-	// ssh -G can run mint-cert. Bound that work separately from the connection.
-	ctx, cancel := context.WithTimeout(context.Background(), sshConfigLookupTimeout)
-	defer cancel()
-	return resolveSSHTarget(ctx, keyStore, sshAlias)
+	return resolveSSHTarget(context.Background(), keyStore, sshAlias)
 }
 
 func RequireBrevSSHTarget(keyStore BrevKeyStore, sshAlias string) (SSHTarget, error) {
@@ -201,7 +238,10 @@ func withSSHConfigStderr(msg string, sshConfigStderr string) string {
 	return msg + "\nssh -G reported: " + sshConfigStderr
 }
 
-func resolveSSHTarget(ctx context.Context, keyStore BrevKeyStore, sshAlias string) (SSHTarget, error) {
+func resolveSSHTarget(parent context.Context, keyStore BrevKeyStore, sshAlias string) (SSHTarget, error) {
+	// ssh -G can run mint-cert. Bound that work separately from the connection.
+	ctx, cancel := context.WithTimeout(parent, sshConfigLookupTimeout)
+	defer cancel()
 	privateKeyPath, err := keyStore.GetPrivateKeyPath()
 	if err != nil {
 		return SSHTarget{}, breverrors.WrapAndTrace(err)
