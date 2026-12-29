@@ -148,10 +148,8 @@ func SetUserStore(s UserStore) {
 	userStore = s
 }
 
-// Each invocation gets a new ID. Persisted IDs may already have been aliased to accounts.
-var invocationID = sync.OnceValue(uuid.NewString)
-
-func GetOrCreateAnalyticsID() string { return invocationID() }
+// Analytics IDs are event-scoped and never persisted or used for flag targeting.
+func GetOrCreateAnalyticsID() string { return uuid.NewString() }
 
 func featureFlagID() string {
 	if userStore != nil {
@@ -159,7 +157,21 @@ func featureFlagID() string {
 			return id
 		}
 	}
-	return GetOrCreateAnalyticsID()
+	// Preserve anonymous flag bucketing across invocations. This legacy ID may
+	// already belong to a profile, so it must never be used by activity events.
+	settings := readSettings()
+	if settings.AnalyticsID != "" {
+		return settings.AnalyticsID
+	}
+	home, err := getHomeDir()
+	if err != nil {
+		return ""
+	}
+	settings.AnalyticsID = uuid.NewString()
+	if err := files.WritePersonalSettings(files.AppFs, home, settings); err != nil {
+		return ""
+	}
+	return settings.AnalyticsID
 }
 
 func boolPtr(value bool) *bool { return &value }
@@ -170,8 +182,17 @@ func shouldCapturePostHog() bool {
 	return IsAnalyticsEnabled() && IsAnalyticsFeatureEnabled()
 }
 
-// IdentifyUser no longer aliases command telemetry to a Brev account.
-func IdentifyUser(_ string) {}
+// IdentifyUser maintains the functional profile without aliasing any activity ID.
+func IdentifyUser(userID string) {
+	if userID == "" {
+		return
+	}
+	c, err := getClient()
+	if err != nil {
+		return
+	}
+	_ = c.Enqueue(posthog.Identify{DistinctId: userID, DisableGeoIP: true})
+}
 
 // CaptureCommand captures a CLI command invocation event (success path).
 func CaptureCommand(userID string, cmd *cobra.Command) {

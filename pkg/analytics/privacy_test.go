@@ -45,8 +45,8 @@ func TestPrivacyCommandAndFeedbackNeverLinkAccounts(t *testing.T) {
 	userStore = privacyUserStore{}
 	t.Cleanup(func() { client = nil; clientOnce = sync.Once{}; userStore = nil; storedCmd = nil; storedUser = "" })
 	id := GetOrCreateAnalyticsID()
-	if strings.Contains(id, "secret") || id != GetOrCreateAnalyticsID() {
-		t.Fatal("analytics ID is linked or unstable within invocation")
+	if strings.Contains(id, "secret") || id == GetOrCreateAnalyticsID() {
+		t.Fatal("analytics identity was reused")
 	}
 	cmd := &cobra.Command{Use: "test"}
 	cmd.Flags().String("name", "secret-person", "")
@@ -61,17 +61,27 @@ func TestPrivacyCommandAndFeedbackNeverLinkAccounts(t *testing.T) {
 	if !IsSSHCertRequired() {
 		t.Fatal("functional flag was not evaluated")
 	}
-	if len(r.events) != 3 {
+	if len(r.events) != 4 {
 		t.Fatalf("events: %d", len(r.events))
 	}
+	ids := map[string]bool{}
+	profiles := 0
 	for _, event := range r.events {
+		if profile, ok := event.(posthog.Identify); ok {
+			profiles++
+			if profile.DistinctId != "secret-account" || !profile.DisableGeoIP {
+				t.Fatal("functional profile identity changed")
+			}
+			continue
+		}
 		capture, ok := event.(posthog.Capture)
 		if !ok {
-			t.Fatalf("unexpected identity event %T", event)
+			t.Fatalf("unexpected message %T", event)
 		}
-		if capture.DistinctId != id || capture.Properties["$process_person_profile"] != false {
-			t.Fatal("capture is account-linked")
+		if capture.DistinctId == "" || capture.DistinctId == id || ids[capture.DistinctId] || capture.Properties["$process_person_profile"] != false {
+			t.Fatal("activity identity was reused or linked")
 		}
+		ids[capture.DistinctId] = true
 		data, err := json.Marshal(capture.APIfy())
 		if err != nil {
 			t.Fatal(err)
@@ -79,6 +89,9 @@ func TestPrivacyCommandAndFeedbackNeverLinkAccounts(t *testing.T) {
 		if strings.Contains(string(data), "secret") {
 			t.Fatalf("PII reached SDK serialization: %s", data)
 		}
+	}
+	if profiles != 1 {
+		t.Fatal("functional profile write was lost")
 	}
 	if len(r.flags) != 4 {
 		t.Fatalf("flag lookups: %d", len(r.flags))
@@ -93,7 +106,30 @@ func TestPrivacyCommandAndFeedbackNeverLinkAccounts(t *testing.T) {
 	}
 	CaptureCommand("secret-account", cmd)
 	CaptureFeedback("secret-account", "secret message")
-	if len(r.events) != 3 {
+	if len(r.events) != 4 {
 		t.Fatal("opt-out did not suppress telemetry")
+	}
+	IdentifyUser("secret-account")
+	if len(r.events) != 5 {
+		t.Fatal("analytics opt-out suppressed functional profile writes")
+	}
+	userStore = nil
+	if featureFlagID() != "secret-old-aliased-id" {
+		t.Fatal("anonymous flag bucketing changed")
+	}
+	if GetOrCreateAnalyticsID() == featureFlagID() {
+		t.Fatal("flag and activity identities overlap")
+	}
+}
+
+func TestAnonymousFlagIdentityPersistsWithoutLinkingActivity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	userStore = nil
+	id := featureFlagID()
+	if id == "" || id != featureFlagID() {
+		t.Fatal("anonymous flag identity is not stable")
+	}
+	if id == GetOrCreateAnalyticsID() {
+		t.Fatal("flag identity was used for activity")
 	}
 }
