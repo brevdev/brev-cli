@@ -151,6 +151,8 @@ func SetUserStore(s UserStore) {
 // Analytics IDs are event-scoped and never persisted or used for flag targeting.
 func GetOrCreateAnalyticsID() string { return uuid.NewString() }
 
+var anonymousFlagID = sync.OnceValue(uuid.NewString)
+
 func featureFlagID() string {
 	if userStore != nil {
 		if id, err := userStore.GetCurrentUserID(); err == nil && id != "" {
@@ -167,10 +169,9 @@ func featureFlagID() string {
 	if err != nil {
 		return ""
 	}
-	settings.AnalyticsID = uuid.NewString()
-	if err := files.WritePersonalSettings(files.AppFs, home, settings); err != nil {
-		return ""
-	}
+	settings.AnalyticsID = anonymousFlagID()
+	// Flag evaluation must still work when the settings directory is read-only.
+	_ = files.WritePersonalSettings(files.AppFs, home, settings)
 	return settings.AnalyticsID
 }
 

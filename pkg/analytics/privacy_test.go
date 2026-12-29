@@ -8,6 +8,7 @@ import (
 
 	"github.com/brevdev/brev-cli/pkg/files"
 	"github.com/posthog/posthog-go"
+	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
 )
 
@@ -131,5 +132,20 @@ func TestAnonymousFlagIdentityPersistsWithoutLinkingActivity(t *testing.T) {
 	}
 	if id == GetOrCreateAnalyticsID() {
 		t.Fatal("flag identity was used for activity")
+	}
+}
+
+func TestAnonymousFlagEvaluationSupportsReadOnlySettings(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	userStore = nil
+	original := files.AppFs
+	files.AppFs = afero.NewReadOnlyFs(afero.NewMemMapFs())
+	t.Cleanup(func() { files.AppFs = original })
+	id := featureFlagID()
+	if id == "" || id != featureFlagID() {
+		t.Fatal("read-only settings prevented stable flag evaluation")
+	}
+	if id == GetOrCreateAnalyticsID() {
+		t.Fatal("flag and activity identities overlap")
 	}
 }
