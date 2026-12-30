@@ -1,6 +1,7 @@
 package stop
 
 import (
+	"context"
 	"testing"
 
 	"github.com/brevdev/brev-cli/pkg/entity"
@@ -41,9 +42,9 @@ func (f *fakeStopStore) GetOrganizations(_ *store.GetOrganizationsOptions) ([]en
 	return nil, nil
 }
 
-func (f *fakeStopStore) StopWorkspace(workspaceID string) (*entity.Workspace, error) {
+func (f *fakeStopStore) StopWorkspace(_ context.Context, workspaceID string) error {
 	f.stoppedIDs = append(f.stoppedIDs, workspaceID)
-	return &f.workspace, nil
+	return nil
 }
 
 func (f *fakeStopStore) IsWorkspace() (bool, error) { return false, nil }
@@ -63,7 +64,7 @@ func newFakeStopStore(status string) *fakeStopStore {
 func TestStopWorkspace_SkipsStopRequestWhenAlreadyStopped(t *testing.T) {
 	s := newFakeStopStore(entity.Stopped)
 
-	err := stopWorkspace("my-instance", terminal.New(), s, false)
+	err := stopWorkspace(t.Context(), "my-instance", terminal.New(), s, false)
 
 	assert.NoError(t, err)
 	assert.Empty(t, s.stoppedIDs)
@@ -72,7 +73,7 @@ func TestStopWorkspace_SkipsStopRequestWhenAlreadyStopped(t *testing.T) {
 func TestStopWorkspace_SendsStopRequestWhenRunning(t *testing.T) {
 	s := newFakeStopStore(entity.Running)
 
-	err := stopWorkspace("my-instance", terminal.New(), s, false)
+	err := stopWorkspace(t.Context(), "my-instance", terminal.New(), s, false)
 
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"ws-1"}, s.stoppedIDs)

@@ -119,7 +119,7 @@ type GPUCreateStore interface {
 	GetCurrentUser() (*entity.User, error)
 	GetEnvironment(ctx context.Context, environmentID string) (*devplanev1.Environment, error)
 	CreateWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error)
-	DeleteWorkspace(workspaceID string) (*entity.Workspace, error)
+	DeleteWorkspace(ctx context.Context, workspaceID string) error
 	GetAllInstanceTypesWithCloudCreds(orgID string) (*gpusearch.AllInstanceTypesResponse, error)
 	GetLaunchable(launchableID string) (*store.LaunchableResponse, error)
 	GetLaunchableLifeCycleScript(launchableID, scriptID string) (*store.LifeCycleScriptResponse, error)
@@ -1183,7 +1183,8 @@ func (c *createContext) cleanupExtraInstances(workspaces []*entity.Workspace) []
 
 	for _, ws := range extras {
 		c.logf("  Deleting %s...", ws.Name)
-		_, err := c.store.DeleteWorkspace(ws.ID)
+		// Finish cleanup even if the create command was canceled.
+		err := c.store.DeleteWorkspace(context.Background(), ws.ID)
 		if err != nil {
 			c.logf(" Failed\n")
 		} else {

@@ -115,9 +115,9 @@ func (m *MockGPUCreateStore) CreateWorkspace(organizationID string, options *sto
 	return ws, nil
 }
 
-func (m *MockGPUCreateStore) DeleteWorkspace(workspaceID string) (*entity.Workspace, error) {
+func (m *MockGPUCreateStore) DeleteWorkspace(_ context.Context, workspaceID string) error {
 	m.DeletedWorkspaceIDs = append(m.DeletedWorkspaceIDs, workspaceID)
-	return nil, nil
+	return nil
 }
 
 func (m *MockGPUCreateStore) GetWorkspaceByNameOrID(orgID string, nameOrID string) ([]entity.Workspace, error) {

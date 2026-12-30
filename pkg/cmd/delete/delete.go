@@ -28,7 +28,7 @@ var (
 
 type DeleteStore interface {
 	completions.CompletionStore
-	DeleteWorkspace(workspaceID string) (*entity.Workspace, error)
+	DeleteWorkspace(ctx context.Context, workspaceID string) error
 	GetWorkspaceByNameOrID(orgID string, nameOrID string) ([]entity.Workspace, error)
 	GetEnvironment(ctx context.Context, environmentID string) (*devplanev1.Environment, error)
 }
@@ -89,7 +89,7 @@ func deleteWorkspace(ctx context.Context, workspaceNameOrID string, t *terminal.
 		return breverrors.NewValidationError(fmt.Sprintf("instance with id/name %s not found", workspaceNameOrID))
 	}
 
-	var workspaceID string
+	workspaceID, displayName := workspaceNameOrID, workspaceNameOrID
 	if workspace != nil {
 		env, err := deleteStore.GetEnvironment(ctx, workspace.ID)
 		if err != nil {
@@ -103,18 +103,15 @@ func deleteWorkspace(ctx context.Context, workspaceNameOrID string, t *terminal.
 		if isDeleting(workspace, env) {
 			return breverrors.NewValidationError(fmt.Sprintf("instance %q is already being deleted", workspace.Name))
 		}
-		workspaceID = workspace.ID
-	} else {
-		workspaceID = workspaceNameOrID
+		workspaceID, displayName = workspace.ID, workspace.Name
 	}
 
-	deletedWorkspace, err := deleteStore.DeleteWorkspace(workspaceID)
-	if err != nil {
+	if err := deleteStore.DeleteWorkspace(ctx, workspaceID); err != nil {
 		return breverrors.WrapAndTrace(err)
 	}
 
 	if !piped {
-		t.Vprintf("Deleting instance %s. This can take a few minutes. Run 'brev ls' to check status\n", deletedWorkspace.Name)
+		t.Vprintf("Deleting instance %s. This can take a few minutes. Run 'brev ls' to check status\n", displayName)
 	}
 
 	return nil

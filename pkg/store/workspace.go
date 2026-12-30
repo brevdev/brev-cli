@@ -507,22 +507,6 @@ func (s AuthHTTPStore) GetWorkspace(workspaceID string) (*entity.Workspace, erro
 	return &result, nil
 }
 
-func (s AuthHTTPStore) DeleteWorkspace(workspaceID string) (*entity.Workspace, error) {
-	var result entity.Workspace
-	res, err := s.authHTTPClient.restyClient.R().
-		SetHeader("Content-Type", "application/json").
-		SetPathParam(workspaceIDParamName, workspaceID).
-		SetResult(&result).
-		Delete(workspacePath)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	if res.IsError() {
-		return nil, NewHTTPResponseError(res)
-	}
-	return &result, nil
-}
-
 func (s AuthHTTPStore) BanUser(userID string) error {
 	res, err := s.authHTTPClient.restyClient.R().
 		SetHeader("Content-Type", "application/json").
@@ -564,27 +548,6 @@ func (s AuthHTTPStore) GetWorkspaceMetaData(workspaceID string) (*entity.Workspa
 		SetPathParam(workspaceIDParamName, workspaceID).
 		SetResult(&result).
 		Get(workspaceMetadataPath)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	if res.IsError() {
-		return nil, NewHTTPResponseError(res)
-	}
-	return &result, nil
-}
-
-var (
-	workspaceStopPathPattern = fmt.Sprintf("%s/stop", workspacePathPattern)
-	workspaceStopPath        = fmt.Sprintf(workspaceStopPathPattern, fmt.Sprintf("{%s}", workspaceIDParamName))
-)
-
-func (s AuthHTTPStore) StopWorkspace(workspaceID string) (*entity.Workspace, error) {
-	var result entity.Workspace
-	res, err := s.authHTTPClient.restyClient.R().
-		SetHeader("Content-Type", "application/json").
-		SetPathParam(workspaceIDParamName, workspaceID).
-		SetResult(&result).
-		Put(workspaceStopPath)
 	if err != nil {
 		return nil, breverrors.WrapAndTrace(err)
 	}
