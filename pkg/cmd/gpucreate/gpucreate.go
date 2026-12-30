@@ -24,6 +24,8 @@ import (
 	"unicode"
 
 	devplanev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
+	"connectrpc.com/connect"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 
 	"github.com/brevdev/brev-cli/pkg/cmd/gpusearch"
 	"github.com/brevdev/brev-cli/pkg/cmd/util"
@@ -118,12 +120,11 @@ type GPUCreateStore interface {
 	GetAuthTokens() (*entity.AuthTokens, error)
 	GetCurrentUser() (*entity.User, error)
 	GetEnvironment(ctx context.Context, environmentID string) (*devplanev1.Environment, error)
-	CreateWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error)
+	CreateCloudWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error)
 	DeleteWorkspace(ctx context.Context, workspaceID string) error
 	GetAllInstanceTypesWithCloudCreds(orgID string) (*gpusearch.AllInstanceTypesResponse, error)
 	GetLaunchable(launchableID string) (*store.LaunchableResponse, error)
 	GetLaunchableLifeCycleScript(launchableID, scriptID string) (*store.LifeCycleScriptResponse, error)
-	RedeemCouponCode(organizationID string, code string) (*store.RedeemCouponCodeResponse, error)
 }
 
 // Default filter values for automatic GPU selection
@@ -1147,16 +1148,34 @@ func (c *createContext) handleCreateError(workerID int, instanceType, instanceNa
 	c.logf("[Worker %d] %s Failed: %s\n", workerID+1, c.colorize(instanceType, c.t.Yellow), errStr)
 
 	result.hadFailure = true
+	code := connect.CodeOf(err)
+	reason := createErrorReason(err)
 	switch {
-	case strings.Contains(errStr, "duplicate workspace"):
+	case code == connect.CodeAlreadyExists && reason == "ENVIRONMENT_NAME_ALREADY_EXISTS":
 		result.fatalError = fmt.Errorf("workspace '%s' already exists. Use a different name or delete the existing workspace", instanceName)
-	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeCreditExhausted):
+	case code == connect.CodeFailedPrecondition && reason == codeCreditExhausted:
 		result.fatalError = fmt.Errorf("organization '%s' is out of credits. Add credits and try again", c.org.Name)
-	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeInsufficientCredits):
+	case code == connect.CodeFailedPrecondition && reason == codeInsufficientCredits:
 		result.tooExpensive = fmt.Errorf("organization '%s' doesn't have enough credits to run %s for 30 minutes. Add credits or choose a cheaper instance type", c.org.Name, instanceType)
-	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeResourceLimitExceeded):
+	case code == connect.CodeFailedPrecondition && reason == codeResourceLimitExceeded:
 		result.tooExpensive = fmt.Errorf("%s would put organization '%s' over its hourly spending limit. Stop running instances, choose a cheaper instance type, or contact support to raise the limit", instanceType, c.org.Name)
 	}
+}
+
+// createErrorReason reads the cataloged reason attached by DevPlane.
+func createErrorReason(err error) string {
+	var connectErr *connect.Error
+	if !errors.As(err, &connectErr) {
+		return ""
+	}
+	for _, detail := range connectErr.Details() {
+		if value, err := detail.Value(); err == nil {
+			if info, ok := value.(*errdetails.ErrorInfo); ok && info.GetDomain() == "brev.dev" {
+				return info.GetReason()
+			}
+		}
+	}
+	return ""
 }
 
 // Codes the Brev API puts on billing rejections.
@@ -1271,13 +1290,6 @@ func RunGPUCreate(parentCtx context.Context, t *terminal.Terminal, gpuCreateStor
 	ctx, err := newCreateContext(t, gpuCreateStore, opts)
 	if err != nil {
 		return err
-	}
-
-	// Auto-redeem coupon code if the launchable has one attached.
-	// This is silent — the UI doesn't surface coupon redemption to the user either.
-	// Failures are ignored; the coupon may already be redeemed.
-	if opts.LaunchableInfo != nil && opts.LaunchableInfo.CouponCode != "" {
-		_, _ = gpuCreateStore.RedeemCouponCode(ctx.org.ID, opts.LaunchableInfo.CouponCode)
 	}
 
 	ctx.logf("Attempting to create %d instance(s) with %d parallel attempts\n", opts.Count, opts.Parallel)
@@ -1411,7 +1423,7 @@ func (c *createContext) createWorkspace(name string, spec InstanceSpec) (*entity
 		))
 	}
 
-	workspace, err := c.store.CreateWorkspace(c.org.ID, cwOptions)
+	workspace, err := c.store.CreateCloudWorkspace(c.org.ID, cwOptions)
 	if err != nil {
 		return nil, breverrors.WrapAndTrace(err)
 	}
@@ -1523,7 +1535,6 @@ func applyLaunchableConfig(cwOptions *store.CreateWorkspacesOptions, launchableI
 	applyLaunchableWorkspaceRequest(cwOptions, info.CreateWorkspaceRequest)
 	applyLaunchableBuildRequest(cwOptions, info.BuildRequest)
 	applyLaunchableFile(cwOptions, info.File)
-	applyLaunchableLabels(cwOptions, launchableID, info)
 }
 
 func applyLaunchableWorkspaceRequest(cwOptions *store.CreateWorkspacesOptions, wsReq store.LaunchableWorkspaceRequest) {
@@ -1588,27 +1599,8 @@ func normalizeLaunchableDockerCompose(dockerCompose *store.DockerCompose) *store
 func applyLaunchableFile(cwOptions *store.CreateWorkspacesOptions, file *store.LaunchableFile) {
 	// Files from launchable
 	if file != nil {
-		cwOptions.Files = []map[string]string{
-			{"url": file.URL, "path": file.Path},
-		}
+		cwOptions.Files = []store.LaunchableFile{*file}
 	}
-}
-
-func applyLaunchableLabels(cwOptions *store.CreateWorkspacesOptions, launchableID string, info *store.LaunchableResponse) {
-	// Labels for tracking and UI rendering — merge with any existing labels
-	var labels map[string]string
-	if existing, ok := cwOptions.Labels.(map[string]string); ok && existing != nil {
-		labels = existing
-	} else {
-		labels = make(map[string]string)
-	}
-	labels["launchableId"] = launchableID
-	labels["launchableInstanceType"] = info.CreateWorkspaceRequest.InstanceType
-	labels["cloudCredId"] = cwOptions.CloudCredID
-	labels["launchableCreatedByUserId"] = info.CreatedByUserID
-	labels["launchableCreatedByOrgId"] = info.CreatedByOrgID
-	labels["launchableRawURL"] = "/launchable/deploy/now?launchableID=" + launchableID
-	cwOptions.Labels = labels
 }
 
 // resolveFirewallRulesClientIP fills ClientIPs on any "user-ip" rule that

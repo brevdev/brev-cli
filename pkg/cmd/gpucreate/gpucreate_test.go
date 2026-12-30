@@ -3,6 +3,7 @@ package gpucreate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,15 +12,16 @@ import (
 
 	devplanev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 
+	"connectrpc.com/connect"
 	"github.com/brevdev/brev-cli/pkg/cmd/gpusearch"
 	"github.com/brevdev/brev-cli/pkg/entity"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/brevdev/brev-cli/pkg/terminal"
-	resty "github.com/go-resty/resty/v2"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 )
 
 // backgroundContext and canceledContext are context builders for table-driven
@@ -97,7 +99,7 @@ func (m *MockGPUCreateStore) GetEnvironment(_ context.Context, environmentID str
 	return env, nil
 }
 
-func (m *MockGPUCreateStore) CreateWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
+func (m *MockGPUCreateStore) CreateCloudWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
 	m.CreateAttempts = append(m.CreateAttempts, options.InstanceType)
 	// Check for type-specific errors first
 	if err, ok := m.CreateErrorTypes[options.InstanceType]; ok {
@@ -148,10 +150,6 @@ func (m *MockGPUCreateStore) GetLaunchableLifeCycleScript(launchableID, scriptID
 	return &store.LifeCycleScriptResponse{
 		Attrs: &store.LifeCycleScriptAttr{ID: scriptID, Script: "echo mock-script"},
 	}, nil
-}
-
-func (m *MockGPUCreateStore) RedeemCouponCode(organizationID string, code string) (*store.RedeemCouponCodeResponse, error) {
-	return &store.RedeemCouponCodeResponse{}, nil
 }
 
 func (m *MockGPUCreateStore) GetInstanceTypes(_ bool) (*gpusearch.InstanceTypesResponse, error) {
@@ -387,15 +385,6 @@ func TestApplyLaunchableConfig(t *testing.T) { //nolint:funlen // test
 		assert.NotNil(t, cwOptions.Files)
 		// LaunchableConfig
 		assert.Equal(t, "env-abc123", cwOptions.LaunchableConfig.ID)
-		// Labels
-		labels, ok := cwOptions.Labels.(map[string]string)
-		assert.True(t, ok)
-		assert.Equal(t, "env-abc123", labels["launchableId"])
-		assert.Equal(t, "n2-standard-4", labels["launchableInstanceType"])
-		assert.Equal(t, "GCP", labels["cloudCredId"])
-		assert.NotContains(t, labels, "workspaceGroupId")
-		assert.Equal(t, "user-1", labels["launchableCreatedByUserId"])
-		assert.Equal(t, "org-1", labels["launchableCreatedByOrgId"])
 	})
 
 	t.Run("preserves existing cloud credential", func(t *testing.T) {
@@ -581,26 +570,6 @@ func TestApplyLaunchableConfig(t *testing.T) { //nolint:funlen // test
 		assert.Equal(t, []store.CreateFirewallRule{
 			{Port: "22", AllowedIPs: "user-ip"},
 		}, resolved)
-	})
-
-	t.Run("merges with existing labels", func(t *testing.T) {
-		cwOptions := &store.CreateWorkspacesOptions{
-			Labels: map[string]string{"existingKey": "existingValue"},
-		}
-		info := &store.LaunchableResponse{
-			CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{
-				InstanceType: "n2-standard-4",
-			},
-			CreatedByUserID: "user-1",
-			CreatedByOrgID:  "org-1",
-		}
-
-		applyLaunchableConfig(cwOptions, "env-abc", info, nil)
-
-		labels, ok := cwOptions.Labels.(map[string]string)
-		assert.True(t, ok)
-		assert.Equal(t, "existingValue", labels["existingKey"])
-		assert.Equal(t, "env-abc", labels["launchableId"])
 	})
 }
 
@@ -1295,17 +1264,15 @@ func TestRunGPUCreateLifecycle(t *testing.T) {
 	}
 }
 
-// badRequestError returns the error the store produces for an HTTP 400 API response with the given body.
-func badRequestError(t *testing.T, body string) error {
+func devPlaneCreateError(t *testing.T, code connect.Code, domain, reason string) error {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(srv.Close)
-	resp, err := resty.New().R().Post(srv.URL)
-	require.NoError(t, err)
-	return store.NewHTTPResponseError(resp)
+	err := connect.NewError(code, errors.New("create rejected"))
+	if reason != "" {
+		detail, detailErr := connect.NewErrorDetail(&errdetails.ErrorInfo{Domain: domain, Reason: reason})
+		require.NoError(t, detailErr)
+		err.AddDetail(detail)
+	}
+	return err
 }
 
 // billingTestListing prices the instance types used by the billing rejection tests.
@@ -1332,10 +1299,11 @@ func runCreate(mock *MockGPUCreateStore, types []string, count int) (attempts, c
 }
 
 func TestRunGPUCreateBillingRejections(t *testing.T) {
-	creditExhausted := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"CREDIT_EXHAUSTED","message":"Credits are exhausted."}]}`)
-	insufficientCredits := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"INSUFFICIENT_CREDITS","message":"Insufficient credits to fund 30 minutes of runtime."}]}`)
-	spendingLimit := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"RESOURCE_LIMIT_EXCEEDED","message":"Organization spending limit exceeded. Contact support to increase your limit."}]}`)
-	unnamed := badRequestError(t, `{"errors":[{"type":"BadRequestError","message":"Bad Request"}]}`)
+	creditExhausted := devPlaneCreateError(t, connect.CodeFailedPrecondition, "brev.dev", "CREDIT_EXHAUSTED")
+	insufficientCredits := devPlaneCreateError(t, connect.CodeFailedPrecondition, "brev.dev", "INSUFFICIENT_CREDITS")
+	spendingLimit := devPlaneCreateError(t, connect.CodeFailedPrecondition, "brev.dev", "RESOURCE_LIMIT_EXCEEDED")
+	unnamed := devPlaneCreateError(t, connect.CodeInvalidArgument, "", "")
+	duplicate := devPlaneCreateError(t, connect.CodeAlreadyExists, "brev.dev", "ENVIRONMENT_NAME_ALREADY_EXISTS")
 
 	cases := []struct {
 		name         string
@@ -1401,6 +1369,14 @@ func TestRunGPUCreateBillingRejections(t *testing.T) {
 			count:        3,
 			wantAttempts: []string{"big", "small", "small", "small"},
 			wantCreated:  []string{"small", "small", "small"},
+		},
+		{
+			name:         "duplicate name stops before trying other types",
+			errs:         map[string]error{"big": duplicate},
+			types:        []string{"big", "small"},
+			count:        1,
+			wantAttempts: []string{"big"},
+			wantErr:      "workspace 'repro' already exists",
 		},
 		{
 			name:         "unnamed failure still falls through to the next type",
