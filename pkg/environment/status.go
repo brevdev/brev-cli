@@ -14,6 +14,10 @@ func Display(env *devplanev1.Environment) string {
 		return entity.Running
 	case devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_STOPPED:
 		return entity.Stopped
+	case devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_PREEMPTING:
+		return "PREEMPTING"
+	case devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_PREEMPTED:
+		return "PREEMPTED"
 	case devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_STARTING:
 		return entity.Starting
 	case devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_STOPPING:
@@ -27,7 +31,8 @@ func Display(env *devplanev1.Environment) string {
 		devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_STARTING_FAILED,
 		devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_STOPPING_FAILED,
 		devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_TERMINATING_FAILED,
-		devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_INSTANCE_LOST:
+		devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_INSTANCE_LOST,
+		devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_PREEMPTING_FAILED:
 		return entity.Failure
 	case devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_PENDING,
 		devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_PREPARING,

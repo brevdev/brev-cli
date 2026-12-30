@@ -11,6 +11,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/brevdev/brev-cli/pkg/entity"
+	"github.com/brevdev/brev-cli/pkg/environment"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 )
 
@@ -44,18 +45,16 @@ func (s *stubEnvironmentSSHClient) GetNetworkInfo(
 }
 
 func TestEnrichWorkspacesWithSSHAccess_UsesCurrentUsersPort(t *testing.T) {
-	workspace := entity.Workspace{
-		ID:                   "env-1",
-		Name:                 "container-env",
-		DNS:                  "legacy.example.com",
-		Status:               entity.Running,
-		SSHUser:              "ubuntu",
-		SSHPort:              22,
-		HostSSHUser:          "ubuntu",
-		HostSSHPort:          22,
-		SSHProxyHostname:     "legacy-proxy.example.com",
-		HostSSHProxyHostname: "legacy-host-proxy.example.com",
-	}
+	workspace := environment.Workspace(&devplanev1.Environment{
+		EnvironmentId: "env-1",
+		Name:          "container-env",
+		Status:        devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_RUNNING,
+		Instance:      &devplanev1.Instance{PublicDns: "legacy.example.com"},
+		SysUsers: []*devplanev1.SysUser{
+			{UserType: devplanev1.UserType_USER_TYPE_HOST, Username: "ubuntu", Port: 22, SshProxyHostname: "legacy-host-proxy.example.com"},
+			{UserType: devplanev1.UserType_USER_TYPE_CONTAINER, Username: "ubuntu", Port: 22, SshProxyHostname: "legacy-proxy.example.com"},
+		},
+	})
 	client := &stubEnvironmentSSHClient{
 		environment: &devplanev1.Environment{
 			Instance: &devplanev1.Instance{
