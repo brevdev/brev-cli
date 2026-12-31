@@ -439,7 +439,6 @@ func (s AuthHTTPStore) GetAllWorkspaces(options *GetWorkspacesOptions) ([]entity
 var (
 	workspaceIDParamName = "workspaceID"
 	workspacePathPattern = "api/workspaces/%s"
-	workspacePath        = fmt.Sprintf(workspacePathPattern, fmt.Sprintf("{%s}", workspaceIDParamName))
 )
 
 func (s AuthHTTPStore) BanUser(userID string) error {
