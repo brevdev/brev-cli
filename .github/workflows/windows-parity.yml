@@ -65,6 +65,12 @@ jobs:
           done
           wc -l testbins/manifest.txt
 
+      - name: SSH certificate connection (Linux)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server
+          sudo bash tests/wsl/ssh-cert.sh ./brev-linux ./testbins native
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: brev-linux-bin
@@ -158,6 +164,16 @@ jobs:
         if: ${{ !cancelled() }}
         shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
         run: bash ~/src/tests/wsl/smoke.sh ~/bin/brev ~/src/tests/wsl/smoke-cases.txt
+
+      # Required: real Windows ssh.exe authenticates to a disposable sshd
+      # using a certificate minted by the real CLI through wsl.exe. The issuer
+      # is local and uses an ephemeral test CA; no cloud credentials are needed.
+      - name: Windows SSH certificate connection
+        shell: wsl.exe -d Ubuntu-22.04 --exec /usr/local/bin/wsl-gh-shell {0}
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server
+          bash ~/src/tests/wsl/ssh-cert.sh ~/bin/brev ~/testbins windows
 
       # --- Windows-side prerequisite probes for SSH certs on WSL ---
       # Informational (continue-on-error). Windows VS Code / Cursor use Windows
