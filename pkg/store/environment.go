@@ -2,14 +2,54 @@ package store
 
 import (
 	"context"
+	"time"
 
 	devplanev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 	"connectrpc.com/connect"
 
+	"github.com/brevdev/brev-cli/pkg/auth"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 )
 
 const maxEnvironmentPageSize = 100
+
+// Allow DevPlane's detached submission to finish before the client times out.
+const workspaceMutationTimeout = 3 * time.Minute
+
+func (s *AuthHTTPStore) StopWorkspace(ctx context.Context, workspaceID string) error {
+	ctx, cancel := context.WithTimeout(ctx, workspaceMutationTimeout)
+	defer cancel()
+	_, err := s.DevPlane().Environments.StopEnvironmentInstance(ctx, connect.NewRequest(&devplanev1.StopEnvironmentInstanceRequest{
+		EnvironmentId: workspaceID,
+	}))
+	return s.workspaceMutationError(err)
+}
+
+func (s *AuthHTTPStore) DeleteWorkspace(ctx context.Context, workspaceID string) error {
+	ctx, cancel := context.WithTimeout(ctx, workspaceMutationTimeout)
+	defer cancel()
+	_, err := s.DevPlane().Environments.DeleteEnvironment(ctx, connect.NewRequest(&devplanev1.DeleteEnvironmentRequest{
+		EnvironmentId: workspaceID,
+	}))
+	return s.workspaceMutationError(err)
+}
+
+func (s *AuthHTTPStore) workspaceMutationError(err error) error {
+	switch connect.CodeOf(err) {
+	case connect.CodePermissionDenied:
+		if auth.IsAPIKeyAuthStore(s) {
+			return breverrors.NewValidationError("Permission denied. Use an API key with write access to this instance.")
+		}
+		return breverrors.NewValidationError("Permission denied. Ask your organization admin for access to modify this instance.")
+	case connect.CodeUnauthenticated:
+		if auth.IsAPIKeyAuthStore(s) {
+			return breverrors.NewValidationError("API key authentication failed. Check your Brev API key and try again.")
+		}
+		return breverrors.NewValidationError("Authentication failed. Run 'brev login' and try again.")
+	default:
+		return breverrors.WrapAndTrace(err)
+	}
+}
 
 // GetEnvironment reads a single environment with its instance attached.
 // Callers derive display state with environment.Display/FailureMessage.

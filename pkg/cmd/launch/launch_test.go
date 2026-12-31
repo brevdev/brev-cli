@@ -154,8 +154,8 @@ func (f *fakeLaunchStore) CreateWorkspace(_ string, options *store.CreateWorkspa
 	}, nil
 }
 
-func (f *fakeLaunchStore) DeleteWorkspace(string) (*entity.Workspace, error) {
-	return &entity.Workspace{}, nil
+func (f *fakeLaunchStore) DeleteWorkspace(context.Context, string) error {
+	return nil
 }
 
 func (f *fakeLaunchStore) GetWorkspaceByNameOrID(string, string) ([]entity.Workspace, error) {

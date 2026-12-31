@@ -2,6 +2,7 @@
 package stop
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/brevdev/brev-cli/pkg/auth"
@@ -23,7 +24,7 @@ var (
 type StopStore interface {
 	completions.CompletionStore
 	util.GetWorkspaceByNameOrIDErrStore
-	StopWorkspace(workspaceID string) (*entity.Workspace, error)
+	StopWorkspace(ctx context.Context, workspaceID string) error
 	GetCurrentUser() (*entity.User, error)
 	IsWorkspace() (bool, error)
 	GetWorkspaces(organizationID string, options *store.GetWorkspacesOptions) ([]entity.Workspace, error)
@@ -45,7 +46,7 @@ func NewCmdStop(t *terminal.Terminal, loginStopStore StopStore, noLoginStopStore
 		RunE: func(cmd *cobra.Command, args []string) error {
 			piped := util.IsStdoutPiped()
 			if all {
-				return stopAllWorkspaces(t, loginStopStore, piped)
+				return stopAllWorkspaces(cmd.Context(), t, loginStopStore, piped)
 			} else {
 				names, err := util.GetInstanceNames(args)
 				if err != nil {
@@ -54,7 +55,7 @@ func NewCmdStop(t *terminal.Terminal, loginStopStore StopStore, noLoginStopStore
 				var allErr error
 				var stoppedNames []string
 				for _, name := range names {
-					err := stopWorkspace(name, t, loginStopStore, piped)
+					err := stopWorkspace(cmd.Context(), name, t, loginStopStore, piped)
 					if err != nil {
 						allErr = multierror.Append(allErr, err)
 					} else {
@@ -79,7 +80,7 @@ func NewCmdStop(t *terminal.Terminal, loginStopStore StopStore, noLoginStopStore
 	return cmd
 }
 
-func stopAllWorkspaces(t *terminal.Terminal, stopStore StopStore, piped bool) error {
+func stopAllWorkspaces(ctx context.Context, t *terminal.Terminal, stopStore StopStore, piped bool) error {
 	org, err := stopStore.GetActiveOrganizationOrDefault()
 	if err != nil {
 		return breverrors.WrapAndTrace(err)
@@ -110,14 +111,12 @@ func stopAllWorkspaces(t *terminal.Terminal, stopStore StopStore, piped bool) er
 				}
 				continue
 			}
-			_, err = stopStore.StopWorkspace(v.ID)
-			if err != nil {
+			if err := stopStore.StopWorkspace(ctx, v.ID); err != nil {
 				return breverrors.WrapAndTrace(err)
-			} else {
-				stoppedNames = append(stoppedNames, v.Name)
-				if !piped {
-					t.Vprintf("%s", t.Green("\n%s stopped ✓", v.Name))
-				}
+			}
+			stoppedNames = append(stoppedNames, v.Name)
+			if !piped {
+				t.Vprintf("%s", t.Green("\nStopping %s", v.Name))
 			}
 		}
 	}
@@ -130,7 +129,7 @@ func stopAllWorkspaces(t *terminal.Terminal, stopStore StopStore, piped bool) er
 	return nil
 }
 
-func stopWorkspace(workspaceName string, t *terminal.Terminal, stopStore StopStore, piped bool) error {
+func stopWorkspace(ctx context.Context, workspaceName string, t *terminal.Terminal, stopStore StopStore, piped bool) error {
 	var workspaceID string
 
 	if workspaceName == "self" {
@@ -161,7 +160,7 @@ func stopWorkspace(workspaceName string, t *terminal.Terminal, stopStore StopSto
 		workspaceID = workspace.ID
 	}
 
-	if _, err := stopStore.StopWorkspace(workspaceID); err != nil {
+	if err := stopStore.StopWorkspace(ctx, workspaceID); err != nil {
 		return breverrors.WrapAndTrace(err)
 	} else if !piped {
 		if workspaceName == "self" {

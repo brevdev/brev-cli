@@ -246,42 +246,6 @@ func TestGetWorkspaceMetaData(t *testing.T) {
 	}
 }
 
-func TestStopWorkspace(t *testing.T) { //nolint:dupl // ok to have this be duplicate
-	s := MakeMockAuthHTTPStore()
-	httpmock.ActivateNonDefault(s.authHTTPClient.restyClient.GetClient())
-
-	workspaceID := "1"
-	expected := &entity.Workspace{
-		ID:               workspaceID,
-		Name:             "name",
-		OrganizationID:   "oi",
-		WorkspaceClassID: "wci",
-		CreatedByUserID:  "cui",
-		DNS:              "dns",
-		Status:           "s",
-		Password:         "p",
-		GitRepo:          "g",
-	}
-
-	res, err := httpmock.NewJsonResponder(200, expected)
-	if !assert.Nil(t, err) {
-		return
-	}
-	url := fmt.Sprintf("%s/%s", s.authHTTPClient.restyClient.BaseURL, fmt.Sprintf(workspaceStopPathPattern, workspaceID))
-	httpmock.RegisterResponder("PUT", url, res)
-
-	u, err := s.StopWorkspace(workspaceID)
-	if !assert.Nil(t, err) {
-		return
-	}
-	if !assert.NotNil(t, u) {
-		return
-	}
-	if !assert.Equal(t, expected, u) {
-		return
-	}
-}
-
 func TestStartWorkspace(t *testing.T) { //nolint:dupl // ok to have this be duplicate
 	s := MakeMockAuthHTTPStore()
 	httpmock.ActivateNonDefault(s.authHTTPClient.restyClient.GetClient())
@@ -379,42 +343,6 @@ func TestGetWorkspace(t *testing.T) { //nolint:dupl // ok to have this be duplic
 	httpmock.RegisterResponder("GET", url, res)
 
 	u, err := s.GetWorkspace(workspaceID)
-	if !assert.Nil(t, err) {
-		return
-	}
-	if !assert.NotNil(t, u) {
-		return
-	}
-	if !assert.Equal(t, expected, u) {
-		return
-	}
-}
-
-func TestDeleteWorkspace(t *testing.T) { //nolint:dupl // ok to have this be duplicate
-	s := MakeMockAuthHTTPStore()
-	httpmock.ActivateNonDefault(s.authHTTPClient.restyClient.GetClient())
-
-	workspaceID := "1"
-	expected := &entity.Workspace{
-		ID:               workspaceID,
-		Name:             "name",
-		OrganizationID:   "oi",
-		WorkspaceClassID: "wci",
-		CreatedByUserID:  "cui",
-		DNS:              "dns",
-		Status:           "s",
-		Password:         "p",
-		GitRepo:          "g",
-	}
-
-	res, err := httpmock.NewJsonResponder(200, expected)
-	if !assert.Nil(t, err) {
-		return
-	}
-	url := fmt.Sprintf("%s/%s", s.authHTTPClient.restyClient.BaseURL, fmt.Sprintf(workspacePathPattern, workspaceID))
-	httpmock.RegisterResponder("DELETE", url, res)
-
-	u, err := s.DeleteWorkspace(workspaceID)
 	if !assert.Nil(t, err) {
 		return
 	}

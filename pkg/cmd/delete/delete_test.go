@@ -97,9 +97,9 @@ func (m *mockDeleteStore) GetEnvironment(_ context.Context, environmentID string
 	return env, nil
 }
 
-func (m *mockDeleteStore) DeleteWorkspace(workspaceID string) (*entity.Workspace, error) {
+func (m *mockDeleteStore) DeleteWorkspace(_ context.Context, workspaceID string) error {
 	m.deletedIDs = append(m.deletedIDs, workspaceID)
-	return &entity.Workspace{ID: workspaceID}, nil
+	return nil
 }
 
 func runDelete(t *testing.T, deleteStore *mockDeleteStore, workspaceName string) error {
