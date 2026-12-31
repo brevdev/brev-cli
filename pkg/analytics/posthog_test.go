@@ -9,8 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 func TestIsDisabledByEnv(t *testing.T) {
 	cases := []struct {
 		name         string

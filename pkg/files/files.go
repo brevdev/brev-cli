@@ -18,7 +18,7 @@ import (
 type PersonalSettings struct {
 	DefaultEditor    string `json:"default_editor"`
 	AnalyticsEnabled *bool  `json:"analytics_enabled,omitempty"` // nil = default on (opt-out model), true = explicit opt-in, false = opted out
-	AnalyticsID      string `json:"analytics_id,omitempty"`      // stable anonymous ID for analytics
+	AnalyticsID      string `json:"analytics_id,omitempty"`      // legacy ID for functional flags; never use for activity
 }
 
 const (
