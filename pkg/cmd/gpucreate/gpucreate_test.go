@@ -1303,7 +1303,6 @@ func TestRunGPUCreateBillingRejections(t *testing.T) {
 	insufficientCredits := devPlaneCreateError(t, connect.CodeFailedPrecondition, "brev.dev", "INSUFFICIENT_CREDITS")
 	spendingLimit := devPlaneCreateError(t, connect.CodeFailedPrecondition, "brev.dev", "RESOURCE_LIMIT_EXCEEDED")
 	unnamed := devPlaneCreateError(t, connect.CodeInvalidArgument, "", "")
-	duplicate := devPlaneCreateError(t, connect.CodeAlreadyExists, "brev.dev", "ENVIRONMENT_NAME_ALREADY_EXISTS")
 
 	cases := []struct {
 		name         string
@@ -1371,14 +1370,6 @@ func TestRunGPUCreateBillingRejections(t *testing.T) {
 			wantCreated:  []string{"small", "small", "small"},
 		},
 		{
-			name:         "duplicate name stops before trying other types",
-			errs:         map[string]error{"big": duplicate},
-			types:        []string{"big", "small"},
-			count:        1,
-			wantAttempts: []string{"big"},
-			wantErr:      "workspace 'repro' already exists",
-		},
-		{
 			name:         "unnamed failure still falls through to the next type",
 			errs:         map[string]error{"big": unnamed},
 			types:        []string{"big", "same"},
@@ -1405,6 +1396,17 @@ func TestRunGPUCreateBillingRejections(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunGPUCreateDuplicateNameStopsBeforeTryingOtherTypes(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.AllInstanceTypes = billingTestListing
+	mock.CreateErrorTypes["big"] = devPlaneCreateError(t, connect.CodeAlreadyExists, "brev.dev", "ENVIRONMENT_NAME_ALREADY_EXISTS")
+
+	attempts, created, err := runCreate(mock, []string{"big", "small"}, 1)
+	require.ErrorContains(t, err, "workspace 'repro' already exists")
+	assert.Equal(t, []string{"big"}, attempts)
+	assert.Empty(t, created)
 }
 
 func TestInlineLaunchableLifeCycleScript(t *testing.T) {
