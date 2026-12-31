@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -339,38 +340,7 @@ type GetWorkspacesOptions struct {
 }
 
 func (s AuthHTTPStore) GetWorkspaces(organizationID string, options *GetWorkspacesOptions) ([]entity.Workspace, error) {
-	workspaces, err := s.getWorkspaces(organizationID, options != nil && options.Lite)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-
-	if options == nil {
-		return workspaces, nil
-	}
-
-	if options.UserID != "" {
-		userWorkspaces := []entity.Workspace{}
-		for _, w := range workspaces {
-			if w.CanShow(options.UserID) {
-				userWorkspaces = append(userWorkspaces, w)
-			}
-		}
-		workspaces = userWorkspaces
-	}
-
-	if options.Name != "" {
-		nameWorkspaces := []entity.Workspace{}
-		for _, w := range workspaces {
-			if w.Name == options.Name {
-				nameWorkspaces = append(nameWorkspaces, w)
-			} else if w.ID == options.Name {
-				nameWorkspaces = append(nameWorkspaces, w)
-			}
-		}
-		workspaces = nameWorkspaces
-	}
-
-	return workspaces, nil
+	return s.ListWorkspaces(context.Background(), organizationID, options)
 }
 
 func FilterForUserWorkspaces(workspaces []entity.Workspace, userID string) []entity.Workspace {
@@ -466,46 +436,10 @@ func (s AuthHTTPStore) GetAllWorkspaces(options *GetWorkspacesOptions) ([]entity
 	return allWorkspaces, nil
 }
 
-func (s AuthHTTPStore) getWorkspaces(organizationID string, lite bool) ([]entity.Workspace, error) {
-	var result []entity.Workspace
-	req := s.authHTTPClient.restyClient.R().
-		SetHeader("Content-Type", "application/json").
-		SetPathParam(orgIDParamName, organizationID).
-		SetResult(&result)
-	if lite {
-		req = req.SetQueryParam("attachedData", "list")
-	}
-	res, err := req.Get(workspaceOrgPath)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	if res.IsError() {
-		return nil, NewHTTPResponseError(res)
-	}
-	return result, nil
-}
-
 var (
 	workspaceIDParamName = "workspaceID"
 	workspacePathPattern = "api/workspaces/%s"
-	workspacePath        = fmt.Sprintf(workspacePathPattern, fmt.Sprintf("{%s}", workspaceIDParamName))
 )
-
-func (s AuthHTTPStore) GetWorkspace(workspaceID string) (*entity.Workspace, error) {
-	var result entity.Workspace
-	res, err := s.authHTTPClient.restyClient.R().
-		SetHeader("Content-Type", "application/json").
-		SetPathParam(workspaceIDParamName, workspaceID).
-		SetResult(&result).
-		Get(workspacePath)
-	if err != nil {
-		return nil, breverrors.WrapAndTrace(err)
-	}
-	if res.IsError() {
-		return nil, NewHTTPResponseError(res)
-	}
-	return &result, nil
-}
 
 func (s AuthHTTPStore) BanUser(userID string) error {
 	res, err := s.authHTTPClient.restyClient.R().

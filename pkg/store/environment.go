@@ -2,12 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	devplanev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 	"connectrpc.com/connect"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/brevdev/brev-cli/pkg/auth"
+	"github.com/brevdev/brev-cli/pkg/entity"
+	"github.com/brevdev/brev-cli/pkg/environment"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 )
 
@@ -64,31 +68,67 @@ func (s *AuthHTTPStore) GetEnvironment(ctx context.Context, environmentID string
 	return env.Msg.GetEnvironment(), nil
 }
 
-// GetEnvironmentsByOrg reads every environment in the organization.
-// Callers derive display state with environment.Display/FailureMessage.
-func (s *AuthHTTPStore) GetEnvironmentsByOrg(ctx context.Context, orgID string) ([]*devplanev1.Environment, error) {
-	var environments []*devplanev1.Environment
+// ListWorkspaces reads the organization's environments and preserves workspace
+// name, ID, and shared-user filtering for existing callers.
+func (s *AuthHTTPStore) ListWorkspaces(ctx context.Context, orgID string, options *GetWorkspacesOptions) ([]entity.Workspace, error) {
+	if options == nil {
+		options = &GetWorkspacesOptions{}
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+
+	var workspaces []entity.Workspace
 	pageToken := ""
 	for {
 		response, err := s.DevPlane().Organizations.ListOrganizationComputeResources(ctx, connect.NewRequest(&devplanev1.ListOrganizationComputeResourcesRequest{
 			OrganizationId: orgID,
 			PageParams:     &devplanev1.PageParams{PageSize: maxEnvironmentPageSize, PageToken: pageToken},
 			Options: &devplanev1.ListOrganizationComputeResourcesOptions{
-				Type:               devplanev1.ComputeResourceType_COMPUTE_RESOURCE_TYPE_ENVIRONMENT,
-				EnvironmentOptions: &devplanev1.ListEnvironmentAttachedDataOptions{Instance: true, Tasks: true},
+				Type:         devplanev1.ComputeResourceType_COMPUTE_RESOURCE_TYPE_ENVIRONMENT,
+				OrderOptions: &devplanev1.OrderOptions{Ordering: proto.String("desc")},
+				EnvironmentOptions: &devplanev1.ListEnvironmentAttachedDataOptions{
+					Instance: true, InstanceType: true, Tasks: true, HealthChecks: true, SshAccess: true,
+					SysUsers: !options.Lite,
+				},
 			},
 		}))
 		if err != nil {
 			return nil, breverrors.WrapAndTrace(err)
 		}
 		for _, item := range response.Msg.GetItems() {
-			if env := item.GetEnvironment(); env != nil {
-				environments = append(environments, env)
+			env := item.GetEnvironment()
+			if env == nil || options.Name != "" && env.GetName() != options.Name && env.GetEnvironmentId() != options.Name {
+				continue
+			}
+			ws := environment.AsWorkspace(env)
+			if options.UserID == "" || ws.CanShow(options.UserID) {
+				workspaces = append(workspaces, ws)
 			}
 		}
 		pageToken = response.Msg.GetNextPageToken()
 		if pageToken == "" {
-			return environments, nil
+			return workspaces, nil
 		}
 	}
+}
+
+// GetWorkspace reads the environment and the fields needed by shell and open.
+func (s *AuthHTTPStore) GetWorkspace(workspaceID string) (*entity.Workspace, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	res, err := s.DevPlane().Environments.GetEnvironment(ctx, connect.NewRequest(&devplanev1.GetEnvironmentRequest{
+		EnvironmentId: workspaceID,
+		AttachedDataOptions: &devplanev1.GetEnvironmentAttachedDataOptions{
+			Instance: true, InstanceType: true, Tasks: true, HealthChecks: true, SshAccess: true, SysUsers: true,
+		},
+	}))
+	if err != nil {
+		return nil, breverrors.WrapAndTrace(err)
+	}
+	env := res.Msg.GetEnvironment()
+	if !environment.IsWorkspace(env, time.Now()) {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("instance not found"))
+	}
+	ws := environment.AsWorkspace(env)
+	return &ws, nil
 }

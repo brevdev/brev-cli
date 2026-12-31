@@ -24,7 +24,6 @@ import (
 	"github.com/brevdev/brev-cli/pkg/cmdcontext"
 	"github.com/brevdev/brev-cli/pkg/config"
 	"github.com/brevdev/brev-cli/pkg/entity"
-	"github.com/brevdev/brev-cli/pkg/environment"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/brevdev/brev-cli/pkg/featureflag"
 	"github.com/brevdev/brev-cli/pkg/store"
@@ -36,13 +35,11 @@ import (
 )
 
 type LsStore interface {
-	GetWorkspaces(organizationID string, options *store.GetWorkspacesOptions) ([]entity.Workspace, error)
+	ListWorkspaces(ctx context.Context, organizationID string, options *store.GetWorkspacesOptions) ([]entity.Workspace, error)
 	GetActiveOrganizationOrDefault() (*entity.Organization, error)
-	GetWorkspace(workspaceID string) (*entity.Workspace, error)
 	GetOrganizations(options *store.GetOrganizationsOptions) ([]entity.Organization, error)
 	externalnode.TokenProvider
 	DevPlane() *store.DevPlaneClient
-	GetEnvironmentsByOrg(ctx context.Context, orgID string) ([]*devplanev1.Environment, error)
 	GetAuthTokens() (*entity.AuthTokens, error)
 	GetInstanceTypes(includeCPU bool) (*gpusearch.InstanceTypesResponse, error)
 	hello.HelloStore
@@ -130,40 +127,6 @@ func getOrgForRunLs(lsStore LsStore) (*entity.Organization, error) {
 		return nil, breverrors.NewValidationError("no orgs exist")
 	}
 	return org, nil
-}
-
-// overlayStatuses applies the environment lifecycle status to the workspace
-// rows, returning any status-fetch error rather than reporting a stale or
-// missing status.
-func (ls Ls) overlayStatuses(workspaces []entity.Workspace, environments []*devplanev1.Environment, fetchErr error) error {
-	if fetchErr != nil {
-		return breverrors.WrapAndTrace(fetchErr)
-	}
-	applyStatuses(workspaces, environments)
-	return nil
-}
-
-// applyStatuses sets each workspace's status and message from the matching
-// environment, keyed by workspace ID.
-func applyStatuses(workspaces []entity.Workspace, environments []*devplanev1.Environment) {
-	byID := make(map[string]*devplanev1.Environment, len(environments))
-	for _, env := range environments {
-		byID[env.GetEnvironmentId()] = env
-	}
-	for i := range workspaces {
-		workspaces[i].BuildStatus = ""
-		env, ok := byID[workspaces[i].ID]
-		if !ok {
-			continue
-		}
-		workspaces[i].BuildStatus = environment.BuildStatusFromTasks(env.GetTasks())
-		if display := environment.Display(env); display != "" {
-			workspaces[i].Status = display
-		}
-		if message := environment.FailureMessage(env); message != "" {
-			workspaces[i].StatusMessage = message
-		}
-	}
 }
 
 func RunLs(ctx context.Context, t *terminal.Terminal, cliAuth auth.CLIAuth, lsStore LsStore, args []string, showAll bool, jsonOutput bool) error {
@@ -405,24 +368,18 @@ func (ls Ls) RunWorkspaces(ctx context.Context, cliAuth auth.CLIAuth, org *entit
 	var wsErr error
 	var gpuLookup map[string]string
 	var nodes []*devplanev1.ExternalNode
-	var environments []*devplanev1.Environment
-	var envErr error
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(2)
 	if showAll {
 		wg.Add(1)
 	}
 	go func() {
 		defer wg.Done()
-		allWorkspaces, wsErr = ls.lsStore.GetWorkspaces(org.ID, &store.GetWorkspacesOptions{Lite: true})
+		allWorkspaces, wsErr = ls.lsStore.ListWorkspaces(ctx, org.ID, &store.GetWorkspacesOptions{Lite: true})
 	}()
 	go func() {
 		defer wg.Done()
 		gpuLookup = buildGPULookup(ls.lsStore)
-	}()
-	go func() {
-		defer wg.Done()
-		environments, envErr = ls.lsStore.GetEnvironmentsByOrg(ctx, org.ID)
 	}()
 	if showAll {
 		go func() {
@@ -440,10 +397,6 @@ func (ls Ls) RunWorkspaces(ctx context.Context, cliAuth auth.CLIAuth, org *entit
 
 	if wsErr != nil {
 		return breverrors.WrapAndTrace(wsErr)
-	}
-
-	if err := ls.overlayStatuses(allWorkspaces, environments, envErr); err != nil {
-		return err
 	}
 
 	// Determine which workspaces to show

@@ -19,6 +19,7 @@ import (
 	"github.com/brevdev/brev-cli/pkg/cmd/gpusearch"
 	"github.com/brevdev/brev-cli/pkg/config"
 	"github.com/brevdev/brev-cli/pkg/entity"
+	"github.com/brevdev/brev-cli/pkg/environment"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/brevdev/brev-cli/pkg/terminal"
@@ -26,31 +27,6 @@ import (
 )
 
 const testAPIKey = authpkg.BrevAPIKeyPrefix + "test-key"
-
-func TestApplyStatusesFeedsDisplayFromEnvironment(t *testing.T) {
-	workspaces := []entity.Workspace{
-		{ID: "env-failed", Name: "failed", Status: entity.Running},
-		{ID: "env-running", Name: "running", Status: entity.Deploying},
-		{ID: "env-unknown", Name: "unknown", Status: entity.Deploying},
-	}
-	failedEnv := &devplanev1.Environment{EnvironmentId: "env-failed", Status: devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_PROVISIONING_FAILED}
-	failedEnv.Instance = &devplanev1.Instance{
-		ProvisionStatus: &devplanev1.CreateAttemptStatus{Message: "out of quota"},
-	}
-	environments := []*devplanev1.Environment{
-		failedEnv,
-		{EnvironmentId: "env-running", Status: devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_RUNNING},
-	}
-
-	applyStatuses(workspaces, environments)
-
-	// The environment status wins even when the workspace row said otherwise.
-	assert.Equal(t, entity.Failure, workspaces[0].Status)
-	assert.Equal(t, "out of quota", workspaces[0].StatusMessage)
-	assert.Equal(t, entity.Running, workspaces[1].Status)
-	// Workspaces without a matching environment keep their (stale) row status.
-	assert.Equal(t, entity.Deploying, workspaces[2].Status)
-}
 
 // mockLsStore implements LsStore (including the embedded hello.HelloStore) for
 // testing the ls command routing without real API calls.
@@ -82,14 +58,6 @@ func (m *mockLsStore) DevPlane() *store.DevPlaneClient {
 	return store.NewDevPlaneClient(m, config.GlobalConfig.GetBrevPublicAPIURL())
 }
 
-func (m *mockLsStore) GetEnvironmentsByOrg(_ context.Context, _ string) ([]*devplanev1.Environment, error) {
-	return nil, nil
-}
-
-func (m *mockLsStore) GetWorkspace(_ string) (*entity.Workspace, error) {
-	return nil, nil
-}
-
 func (m *mockLsStore) GetActiveOrganizationOrDefault() (*entity.Organization, error) {
 	if m.authTokens != nil && authpkg.IsBrevAPIKey(m.authTokens.APIKey) {
 		orgID, err := authpkg.GetAPIKeyOrgID(m)
@@ -101,7 +69,7 @@ func (m *mockLsStore) GetActiveOrganizationOrDefault() (*entity.Organization, er
 	return m.org, nil
 }
 
-func (m *mockLsStore) GetWorkspaces(orgID string, _ *store.GetWorkspacesOptions) ([]entity.Workspace, error) {
+func (m *mockLsStore) ListWorkspaces(_ context.Context, orgID string, _ *store.GetWorkspacesOptions) ([]entity.Workspace, error) {
 	m.workspaceOrgID = orgID
 	return m.workspaces, nil
 }
@@ -931,12 +899,12 @@ func TestRunLs_ShowAllJSON_WithNodes(t *testing.T) {
 }
 
 func TestBuildStatusFromEnvironmentTasksReachesOutput(t *testing.T) {
-	workspaces := []entity.Workspace{{ID: "env-build", Name: "building-box"}}
-	applyStatuses(workspaces, []*devplanev1.Environment{{
+	workspaces := []entity.Workspace{environment.AsWorkspace(&devplanev1.Environment{
 		EnvironmentId: "env-build",
+		Name:          "building-box",
 		Status:        devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_BUILDING,
 		Tasks:         []*devplanev1.Task{{Name: "environment-build", Status: "running"}},
-	}})
+	})}
 	out := captureStdout(t, func() {
 		err := NewLs(newTestStore(), terminal.New(), true).outputWorkspacesJSON(workspaces, nil, nil)
 		assert.NoError(t, err)
