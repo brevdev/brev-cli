@@ -115,3 +115,16 @@ func TestWorkspaceMutationAuthErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceMutationFailedPreconditionShowsMessage(t *testing.T) {
+	s := newEnvironmentMutationTestStore(t, environmentMutationService{
+		token: "token",
+		err:   connect.NewError(connect.CodeFailedPrecondition, errors.New("instance can't be stopped in its current state")),
+	})
+
+	err := s.StopWorkspace(t.Context(), "env-stop")
+
+	assert.EqualError(t, err, "instance can't be stopped in its current state")
+	var validationErr breverrors.ValidationError
+	assert.ErrorAs(t, err, &validationErr)
+}

@@ -50,6 +50,12 @@ func (s *AuthHTTPStore) workspaceMutationError(err error) error {
 			return breverrors.NewValidationError("API key authentication failed. Check your Brev API key and try again.")
 		}
 		return breverrors.NewValidationError("Authentication failed. Run 'brev login' and try again.")
+	case connect.CodeFailedPrecondition:
+		var connectErr *connect.Error
+		if errors.As(err, &connectErr) {
+			return breverrors.NewValidationError(connectErr.Message())
+		}
+		return breverrors.WrapAndTrace(err)
 	default:
 		return breverrors.WrapAndTrace(err)
 	}
