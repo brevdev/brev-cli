@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"net/http/httptest"
 	"testing"
 
@@ -10,38 +11,107 @@ import (
 	"connectrpc.com/connect"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/brevdev/brev-cli/pkg/auth"
+	"github.com/brevdev/brev-cli/pkg/entity"
+	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 )
 
 type environmentMutationService struct {
 	devplanev1connect.UnimplementedEnvironmentServiceHandler
+	token string
+	err   error
 }
 
-func (environmentMutationService) StopEnvironmentInstance(_ context.Context, req *connect.Request[devplanev1.StopEnvironmentInstanceRequest]) (*connect.Response[devplanev1.StopEnvironmentInstanceResponse], error) {
-	if req.Msg.GetEnvironmentId() != "env-stop" || req.Header().Get("Authorization") != "Bearer token" {
+func (s environmentMutationService) StopEnvironmentInstance(_ context.Context, req *connect.Request[devplanev1.StopEnvironmentInstanceRequest]) (*connect.Response[devplanev1.StopEnvironmentInstanceResponse], error) {
+	if req.Msg.GetEnvironmentId() != "env-stop" || req.Header().Get("Authorization") != "Bearer "+s.token {
 		return nil, connect.NewError(connect.CodeInvalidArgument, nil)
+	}
+	if s.err != nil {
+		return nil, s.err
 	}
 	return connect.NewResponse(&devplanev1.StopEnvironmentInstanceResponse{
 		Environment: &devplanev1.Environment{Status: devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_STOPPING},
 	}), nil
 }
 
-func (environmentMutationService) DeleteEnvironment(_ context.Context, req *connect.Request[devplanev1.DeleteEnvironmentRequest]) (*connect.Response[devplanev1.DeleteEnvironmentResponse], error) {
-	if req.Msg.GetEnvironmentId() != "env-delete" || req.Header().Get("Authorization") != "Bearer token" {
-		return nil, connect.NewError(connect.CodePermissionDenied, nil)
+func (s environmentMutationService) DeleteEnvironment(_ context.Context, req *connect.Request[devplanev1.DeleteEnvironmentRequest]) (*connect.Response[devplanev1.DeleteEnvironmentResponse], error) {
+	if req.Msg.GetEnvironmentId() != "env-delete" || req.Header().Get("Authorization") != "Bearer "+s.token {
+		return nil, connect.NewError(connect.CodeInvalidArgument, nil)
+	}
+	if s.err != nil {
+		return nil, s.err
 	}
 	return connect.NewResponse(&devplanev1.DeleteEnvironmentResponse{}), nil
 }
 
-func TestWorkspaceMutationsUseDevPlane(t *testing.T) {
-	_, handler := devplanev1connect.NewEnvironmentServiceHandler(environmentMutationService{})
+func newEnvironmentMutationTestStore(t *testing.T, service environmentMutationService) *AuthHTTPStore {
+	t.Helper()
+	_, handler := devplanev1connect.NewEnvironmentServiceHandler(service)
 	server := httptest.NewServer(handler)
-	defer server.Close()
+	t.Cleanup(server.Close)
 	t.Setenv("BREV_PUBLIC_API_URL", server.URL)
-	token := "token"
+	t.Setenv(auth.APIKeyEnvVar, "")
 	fileStore, _, _ := newAuthTokenTestStore(t)
-	s := fileStore.WithAuthHTTPClient(NewAuthHTTPClient(MockAuth{token: &token}, server.URL))
+	if auth.IsBrevAPIKey(service.token) {
+		require.NoError(t, fileStore.SaveAuthTokens(entity.AuthTokens{APIKey: service.token}))
+	}
+	return fileStore.WithAuthHTTPClient(NewAuthHTTPClient(MockAuth{token: &service.token}, server.URL))
+}
+
+func TestWorkspaceMutationsUseDevPlane(t *testing.T) {
+	s := newEnvironmentMutationTestStore(t, environmentMutationService{token: "token"})
 
 	require.NoError(t, s.StopWorkspace(t.Context(), "env-stop"))
 	require.NoError(t, s.DeleteWorkspace(t.Context(), "env-delete"))
-	assert.Equal(t, connect.CodePermissionDenied, connect.CodeOf(s.DeleteWorkspace(t.Context(), "env-forbidden")))
+	assert.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(s.DeleteWorkspace(t.Context(), "invalid-id")))
+}
+
+func TestWorkspaceMutationAuthErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		token   string
+		code    connect.Code
+		message string
+	}{
+		{
+			name:    "API key without write access",
+			token:   testAPIKey,
+			code:    connect.CodePermissionDenied,
+			message: "Permission denied. Use an API key with write access to this instance.",
+		},
+		{
+			name:    "user without instance permission",
+			token:   "token",
+			code:    connect.CodePermissionDenied,
+			message: "Permission denied. Ask your organization admin for access to modify this instance.",
+		},
+		{
+			name:    "expired login",
+			token:   "token",
+			code:    connect.CodeUnauthenticated,
+			message: "Authentication failed. Run 'brev login' and try again.",
+		},
+		{
+			name:    "invalid API key",
+			token:   testAPIKey,
+			code:    connect.CodeUnauthenticated,
+			message: "API key authentication failed. Check your Brev API key and try again.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newEnvironmentMutationTestStore(t, environmentMutationService{
+				token: tc.token,
+				err:   connect.NewError(tc.code, errors.New("auth rejected")),
+			})
+
+			stopErr := s.StopWorkspace(t.Context(), "env-stop")
+			deleteErr := s.DeleteWorkspace(t.Context(), "env-delete")
+			assert.EqualError(t, stopErr, tc.message)
+			assert.EqualError(t, deleteErr, tc.message)
+			var validationErr breverrors.ValidationError
+			assert.ErrorAs(t, stopErr, &validationErr)
+			assert.ErrorAs(t, deleteErr, &validationErr)
+		})
+	}
 }
