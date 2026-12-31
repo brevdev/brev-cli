@@ -100,7 +100,7 @@ func (s *AuthHTTPStore) ListWorkspaces(ctx context.Context, orgID string, option
 			if env == nil || options.Name != "" && env.GetName() != options.Name && env.GetEnvironmentId() != options.Name {
 				continue
 			}
-			ws := environment.Workspace(env)
+			ws := environment.AsWorkspace(env)
 			if options.UserID == "" || ws.CanShow(options.UserID) {
 				workspaces = append(workspaces, ws)
 			}
@@ -129,6 +129,6 @@ func (s *AuthHTTPStore) GetWorkspace(workspaceID string) (*entity.Workspace, err
 	if !environment.IsWorkspace(env, time.Now()) {
 		return nil, connect.NewError(connect.CodeNotFound, errors.New("instance not found"))
 	}
-	ws := environment.Workspace(env)
+	ws := environment.AsWorkspace(env)
 	return &ws, nil
 }

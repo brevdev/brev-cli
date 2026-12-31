@@ -44,7 +44,7 @@ func TestSSHConfigParityForDevPlaneWorkspaces(t *testing.T) {
 			}
 			want, err := makeSSHConfigEntryV2(legacy, "/tmp/brev-key", "/tmp/cloudflared", true, false)
 			require.NoError(t, err)
-			got, err := makeSSHConfigEntryV2(environment.Workspace(env), "/tmp/brev-key", "/tmp/cloudflared", true, false)
+			got, err := makeSSHConfigEntryV2(environment.AsWorkspace(env), "/tmp/brev-key", "/tmp/cloudflared", true, false)
 			require.NoError(t, err)
 			require.Equal(t, want, got)
 		})

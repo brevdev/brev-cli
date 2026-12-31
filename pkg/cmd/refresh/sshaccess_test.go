@@ -45,7 +45,7 @@ func (s *stubEnvironmentSSHClient) GetNetworkInfo(
 }
 
 func TestEnrichWorkspacesWithSSHAccess_UsesCurrentUsersPort(t *testing.T) {
-	workspace := environment.Workspace(&devplanev1.Environment{
+	workspace := environment.AsWorkspace(&devplanev1.Environment{
 		EnvironmentId: "env-1",
 		Name:          "container-env",
 		Status:        devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_RUNNING,

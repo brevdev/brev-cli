@@ -35,8 +35,10 @@ func IsWorkspace(env *devplanev1.Environment, now time.Time) bool {
 	return created != nil && now.Sub(created.AsTime()) <= workspaceWithoutInstanceWindow
 }
 
-// Workspace maps the environment attachments used by the CLI's workspace commands.
-func Workspace(env *devplanev1.Environment) entity.Workspace {
+// AsWorkspace maps the environment attachments used by the CLI's workspace commands.
+//
+// TODO(BRE2-1882): Migrate CLI commands to Environment and retire the Workspace model.
+func AsWorkspace(env *devplanev1.Environment) entity.Workspace {
 	labels := env.GetLabels()
 	orgID := labels["organizationId"]
 	if orgID == "" {
@@ -111,7 +113,7 @@ func workspaceHealth(checks []*devplanev1.HealthCheck) string {
 	health := entity.Unavailable
 	for _, check := range checks {
 		switch check.GetLabels()["name"] {
-		case "host-ssh", "verb-ssh", "container-ssh", "gpu-driver", "docker-compose":
+		case "host-ssh", "container-ssh", "gpu-driver", "docker-compose":
 			switch check.GetStatus() {
 			case "unhealthy":
 				return entity.Unhealthy

@@ -899,7 +899,7 @@ func TestRunLs_ShowAllJSON_WithNodes(t *testing.T) {
 }
 
 func TestBuildStatusFromEnvironmentTasksReachesOutput(t *testing.T) {
-	workspaces := []entity.Workspace{environment.Workspace(&devplanev1.Environment{
+	workspaces := []entity.Workspace{environment.AsWorkspace(&devplanev1.Environment{
 		EnvironmentId: "env-build",
 		Name:          "building-box",
 		Status:        devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_BUILDING,

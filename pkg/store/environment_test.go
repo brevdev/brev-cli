@@ -52,6 +52,10 @@ func (s *environmentReadService) GetEnvironment(_ context.Context, req *connect.
 	env := &devplanev1.Environment{
 		EnvironmentId: req.Msg.GetEnvironmentId(), Name: "legacy-compose", Namespace: "org-1",
 		Instance: &devplanev1.Instance{Hostname: "instance.example", PublicDns: "public.example"},
+		HealthChecks: []*devplanev1.HealthCheck{
+			{Labels: map[string]string{"name": "host-ssh"}, Status: "healthy"},
+			{Labels: map[string]string{"name": "verb-ssh"}, Status: "unhealthy"},
+		},
 		SysUsers: []*devplanev1.SysUser{
 			{UserType: devplanev1.UserType_USER_TYPE_HOST, Username: "ubuntu", Port: 22, SshProxyHostname: "host-tunnel.example"},
 			{UserType: devplanev1.UserType_USER_TYPE_CONTAINER, Username: "root", Port: 2222, SshProxyHostname: "compose-tunnel.example"},
@@ -112,6 +116,7 @@ func TestGetWorkspaceUsesDevPlaneLegacySSHFields(t *testing.T) {
 	assert.Equal(t, "env-1", service.getRequest.GetEnvironmentId())
 	attachments := service.getRequest.GetAttachedDataOptions()
 	assert.True(t, attachments.GetInstance() && attachments.GetSysUsers() && attachments.GetSshAccess())
+	assert.Equal(t, entity.Healthy, ws.HealthStatus)
 	assert.Equal(t, "public.example", ws.GetSSHHostname())
 	assert.Equal(t, "root", ws.GetSSHUser())
 	assert.Equal(t, 2222, ws.GetSSHPort())
