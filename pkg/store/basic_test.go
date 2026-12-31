@@ -57,6 +57,9 @@ func TestBasicStore_GetWindowsDir(t *testing.T) {
 			wantErr: true,
 		},
 	}
+	// The nil-envGetter case reads the real PATH. Pin it to a non-WSL value so
+	// the test also passes inside WSL, where PATH has /mnt/c/Users/... entries.
+	t.Setenv("PATH", "/usr/local/bin:/usr/bin:/bin")
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := BasicStore{
