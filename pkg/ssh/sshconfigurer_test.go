@@ -1203,7 +1203,8 @@ func TestRefreshVMHostAliasUsesDefaultCertificateSettings(t *testing.T) {
 			for _, alias := range aliases {
 				out, err := exec.Command(ssh, "-F", path, "-G", alias).Output()
 				require.NoError(t, err)
-				_, settings, _ := strings.Cut(string(out), "\n") // The first line names the input alias.
+				// Some OpenSSH versions omit the alias header and start with the user.
+				settings := strings.TrimPrefix(string(out), "host "+alias+"\n")
 				require.Contains(t, settings, "hostname skybridge.example.invalid\n")
 				require.Contains(t, settings, "port 41234\n")
 				require.Contains(t, settings, "user ubuntu\n")
