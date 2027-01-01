@@ -276,6 +276,7 @@ type Workspace struct {
 	HostSSHUser          string            `json:"hostSshUser"`
 	HostSSHHostname      string            `json:"hostSshHostname,omitempty"`
 	HostSSHProxyHostname string            `json:"hostSshProxyHostname"`
+	HostSSHUsesDefault   bool              `json:"-"` // Set by SSH refresh when the default alias already reaches the VM host.
 	PortID               string            `json:"portId,omitempty"`
 	SSHCertEligible      bool              `json:"sshCertEligible,omitempty"`
 	BuildStatus          BuildStatus       `json:"-"` // Derived from dev-plane tasks.

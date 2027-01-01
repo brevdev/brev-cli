@@ -139,6 +139,8 @@ func resolveWorkspaceSSH(
 	// Use the ssh access information to determine the SSH target, rather than the public IP, DNS, or other information
 	// returned by the initial workspace query.
 	environment := environmentRes.Msg.GetEnvironment()
+	build := environment.GetBuild()
+	workspace.HostSSHUsesDefault = build.GetVm() != nil || build.GetDockerCompose() != nil
 	access := findUserSSHAccess(environment.GetSshAccess(), userID)
 	if access == nil {
 		return workspace, nil

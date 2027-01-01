@@ -93,11 +93,39 @@ func TestEnrichWorkspacesWithSSHAccess_UsesCurrentUsersPort(t *testing.T) {
 		t.Fatalf("requested environment %q, want %q", client.request.GetEnvironmentId(), workspace.ID)
 	}
 	options := client.request.GetAttachedDataOptions()
-	if !options.GetInstance() || !options.GetSshAccess() || options.GetSysUsers() {
-		t.Fatalf("missing SSH attachment options: %+v", options)
+	if !options.GetInstance() || !options.GetSshAccess() || options.GetInstanceType() || options.GetSysUsers() {
+		t.Fatalf("unexpected SSH attachment options: %+v", options)
 	}
 	if client.networkRequest.GetEnvironmentId() != workspace.ID {
 		t.Fatalf("requested network environment %q, want %q", client.networkRequest.GetEnvironmentId(), workspace.ID)
+	}
+}
+
+func TestResolveWorkspaceSSHSelectsDefaultHostAliasForVMAndCompose(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		build       *devplanev1.EnvironmentBuild
+		wantDefault bool
+	}{
+		{name: "VM", build: &devplanev1.EnvironmentBuild{Vm: &devplanev1.VMBuild{}}, wantDefault: true},
+		{name: "Compose", build: &devplanev1.EnvironmentBuild{DockerCompose: &devplanev1.DockerComposeBuild{}}, wantDefault: true},
+		{name: "standalone container", build: &devplanev1.EnvironmentBuild{Container: &devplanev1.ContainerBuild{}}},
+		{name: "empty build", build: &devplanev1.EnvironmentBuild{}},
+		{name: "missing build"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &stubEnvironmentSSHClient{environment: &devplanev1.Environment{Build: tc.build}}
+			workspace, err := resolveWorkspaceSSH(t.Context(), client, "user-1", entity.Workspace{ID: "env-1"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if workspace.HostSSHUsesDefault != tc.wantDefault {
+				t.Fatalf("HostSSHUsesDefault = %t, want %t", workspace.HostSSHUsesDefault, tc.wantDefault)
+			}
+			if client.networkRequest != nil {
+				t.Fatal("classifying the build should not require a network info request")
+			}
+		})
 	}
 }
 
