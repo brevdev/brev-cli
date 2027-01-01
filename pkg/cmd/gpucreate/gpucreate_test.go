@@ -99,7 +99,7 @@ func (m *MockGPUCreateStore) GetEnvironment(_ context.Context, environmentID str
 	return env, nil
 }
 
-func (m *MockGPUCreateStore) CreateCloudWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
+func (m *MockGPUCreateStore) CreateCloudWorkspace(_ context.Context, organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
 	m.CreateAttempts = append(m.CreateAttempts, options.InstanceType)
 	// Check for type-specific errors first
 	if err, ok := m.CreateErrorTypes[options.InstanceType]; ok {
@@ -367,7 +367,7 @@ func TestApplyLaunchableConfig(t *testing.T) { //nolint:funlen // test
 		// Location / sub-location
 		assert.Equal(t, "us-west1", cwOptions.Location)
 		assert.Equal(t, "us-west1-b", cwOptions.SubLocation)
-		assert.Equal(t, "projects/example/global/images/custom-image", cwOptions.BaseImage)
+		assert.Empty(t, cwOptions.BaseImage)
 		// Storage with Gi suffix
 		assert.Equal(t, "256Gi", cwOptions.DiskStorage)
 		// Build config
@@ -627,7 +627,6 @@ func TestLaunchableJSONWireFormat(t *testing.T) {
 	s := string(body)
 
 	assert.Contains(t, s, `"subLocation":"us-west1-b"`)
-	assert.Contains(t, s, `"baseImage":"projects/example/global/images/custom-image"`)
 	assert.Contains(t, s, `"firewallRules":`)
 	assert.Contains(t, s, `"port":"8080"`)
 	assert.Contains(t, s, `"port":"22"`)
@@ -1216,13 +1215,13 @@ func TestRunGPUCreateLifecycle(t *testing.T) {
 			wantErrHas:  []string{"failed to become ready", "InsufficientQuota"},
 		},
 		{
-			name:      "canceled context aborts before the success summary",
+			name:      "canceled context skips creation",
 			status:    devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_BUILDING,
 			parentCtx: canceledContext,
 			wantErrIs: context.Canceled,
 		},
 		{
-			name:      "expired parent deadline aborts before the success summary",
+			name:      "expired parent deadline skips creation",
 			status:    devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_BUILDING,
 			parentCtx: expiredDeadlineContext,
 			wantErrIs: context.DeadlineExceeded,
@@ -1256,6 +1255,7 @@ func TestRunGPUCreateLifecycle(t *testing.T) {
 			require.Error(t, err)
 			if tc.wantErrIs != nil {
 				assert.ErrorIs(t, err, tc.wantErrIs)
+				assert.Empty(t, mock.CreateAttempts)
 			}
 			for _, want := range tc.wantErrHas {
 				assert.ErrorContains(t, err, want)
@@ -1405,6 +1405,18 @@ func TestRunGPUCreateDuplicateNameStopsBeforeTryingOtherTypes(t *testing.T) {
 
 	attempts, created, err := runCreate(mock, []string{"big", "small"}, 1)
 	require.ErrorContains(t, err, "workspace 'repro' already exists")
+	assert.Equal(t, []string{"big"}, attempts)
+	assert.Empty(t, created)
+}
+
+func TestRunGPUCreateUnknownOutcomeStopsRemainingCreates(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.AllInstanceTypes = billingTestListing
+	mock.CreateErrorTypes["big"] = store.ErrCreateOutcomeUnknown
+
+	attempts, created, err := runCreate(mock, []string{"big", "small"}, 2)
+	require.ErrorContains(t, err, `could not confirm whether instance "repro-1" was created`)
+	require.ErrorContains(t, err, "Check 'brev ls' before retrying")
 	assert.Equal(t, []string{"big"}, attempts)
 	assert.Empty(t, created)
 }
@@ -1621,7 +1633,7 @@ func TestCreateInstancesWithType(t *testing.T) {
 				logf:             func(string, ...interface{}) {},
 			}
 
-			result := ctx.createInstancesWithType(tc.spec, 0, 1)
+			result := ctx.createInstancesWithType(t.Context(), tc.spec, 0, 1)
 
 			assert.Equal(t, tc.wantHadFail, result.hadFailure)
 			assert.Len(t, result.successes, tc.wantSuccesses)
@@ -1663,7 +1675,7 @@ func TestCreateInstancesWithTypeKeepsMinDiskOverLaunchableStorage(t *testing.T) 
 		logf:             func(string, ...interface{}) {},
 	}
 
-	result := ctx.createInstancesWithType(InstanceSpec{Type: "n2-standard-4", DiskGB: 500}, 0, 1)
+	result := ctx.createInstancesWithType(t.Context(), InstanceSpec{Type: "n2-standard-4", DiskGB: 500}, 0, 1)
 
 	assert.False(t, result.hadFailure)
 	require.Len(t, mock.CreatedOptions, 1)

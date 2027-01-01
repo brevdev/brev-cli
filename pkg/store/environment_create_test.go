@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	devplanev1connect "buf.build/gen/go/brevdev/devplane/connectrpc/go/devplaneapi/v1/devplaneapiv1connect"
 	devplanev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
@@ -57,7 +59,7 @@ func TestCreateCloudWorkspaceUsesDevPlane(t *testing.T) {
 		},
 	}
 
-	ws, err := s.CreateCloudWorkspace("org-1", options)
+	ws, err := s.CreateCloudWorkspace(t.Context(), "org-1", options)
 	require.NoError(t, err)
 	assert.Equal(t, "env-1", ws.ID)
 	assert.Equal(t, "new-box", ws.Name)
@@ -71,7 +73,7 @@ func TestCreateCloudWorkspaceUsesDevPlane(t *testing.T) {
 	assert.Equal(t, "cloud-1", provision.GetCloudCredId())
 	assert.Equal(t, "gpu-1", provision.GetInstanceType())
 	assert.Equal(t, "600Gi", provision.GetDiskSize())
-	assert.Equal(t, "image-1", provision.GetImageId())
+	assert.Empty(t, provision.GetImageId())
 	assert.Equal(t, "region", provision.GetLocation())
 	assert.Equal(t, "zone", provision.GetSubLocation())
 	ports := req.GetApplicationConfig().GetPorts()
@@ -91,6 +93,34 @@ func TestCreateCloudWorkspaceUsesDevPlane(t *testing.T) {
 	assert.Equal(t, "fast", bindings[0].GetValue())
 	assert.Equal(t, "sec-1", bindings[1].GetManagedSecret().GetSecretId())
 	assert.Equal(t, "v-1", bindings[1].GetManagedSecret().GetVersionId())
+}
+
+func TestWorkspaceCreateRequestForwardsStandaloneImage(t *testing.T) {
+	req, err := workspaceCreateRequest("org-1", &CreateWorkspacesOptions{BaseImage: "image-1"})
+	require.NoError(t, err)
+	assert.Equal(t, "image-1", req.GetProvision().GetCreateInstanceRequest().GetImageId())
+}
+
+func TestCreateCloudWorkspaceHonorsCallerCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("BREV_PUBLIC_API_URL", server.URL)
+	token := "token"
+	fileStore, _, _ := newAuthTokenTestStore(t)
+	s := fileStore.WithAuthHTTPClient(NewAuthHTTPClient(MockAuth{token: &token}, server.URL))
+
+	_, err := s.CreateCloudWorkspace(ctx, "org-1", &CreateWorkspacesOptions{Name: "box"})
+	require.ErrorIs(t, err, ErrCreateOutcomeUnknown)
+	assert.Equal(t, connect.CodeCanceled, connect.CodeOf(err))
 }
 
 func TestWorkspaceCreateBuildModes(t *testing.T) {

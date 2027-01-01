@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -17,23 +18,30 @@ import (
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 )
 
+// ErrCreateOutcomeUnknown means the request may have been accepted without a usable response.
+var ErrCreateOutcomeUnknown = errors.New("create outcome unknown")
+
 // CreateCloudWorkspace submits a workspace with an explicit instance type and
 // cloud credential to DevPlane's public listener.
-func (s *AuthHTTPStore) CreateCloudWorkspace(orgID string, options *CreateWorkspacesOptions) (*entity.Workspace, error) {
+func (s *AuthHTTPStore) CreateCloudWorkspace(ctx context.Context, orgID string, options *CreateWorkspacesOptions) (*entity.Workspace, error) {
 	request, err := workspaceCreateRequest(orgID, options)
 	if err != nil {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	response, err := s.DevPlane().Environments.CreateEnvironment(ctx, connect.NewRequest(request))
 	if err != nil {
+		switch connect.CodeOf(err) {
+		case connect.CodeCanceled, connect.CodeDeadlineExceeded, connect.CodeUnavailable, connect.CodeUnknown, connect.CodeInternal, connect.CodeDataLoss:
+			return nil, fmt.Errorf("%w: %w", ErrCreateOutcomeUnknown, err)
+		}
 		return nil, breverrors.WrapAndTrace(err)
 	}
 	env := response.Msg.GetEnvironment()
 	if env.GetEnvironmentId() == "" {
-		return nil, fmt.Errorf("instance creation returned no ID. Check 'brev ls' before retrying")
+		return nil, fmt.Errorf("%w: DevPlane returned no environment ID", ErrCreateOutcomeUnknown)
 	}
 
 	instanceType := env.GetProvision().GetCreateInstanceRequest().GetInstanceType()
@@ -63,7 +71,6 @@ func workspaceCreateRequest(orgID string, options *CreateWorkspacesOptions) (*de
 					InstanceType: options.InstanceType,
 					Location:     options.Location,
 					SubLocation:  options.SubLocation,
-					ImageId:      options.BaseImage,
 					DiskSize:     options.DiskStorage,
 				},
 			},
@@ -105,6 +112,9 @@ func workspaceCreateRequest(orgID string, options *CreateWorkspacesOptions) (*de
 			}
 			request.ParameterBindings = append(request.ParameterBindings, mapped)
 		}
+	}
+	if options.LaunchableConfig == nil {
+		request.Provision.GetCreateInstanceRequest().ImageId = options.BaseImage
 	}
 	return request, nil
 }
