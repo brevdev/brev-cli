@@ -106,7 +106,7 @@ type CreateWorkspacesOptions struct {
 	OnContainer          bool                 `json:"onContainer,omitempty"`
 	PortMappings         map[string]string    `json:"portMappings"`
 	FirewallRules        []CreateFirewallRule `json:"firewallRules,omitempty"`
-	Files                interface{}          `json:"files"`
+	Files                []LaunchableFile     `json:"files"`
 	Labels               interface{}          `json:"labels"`
 	WorkspaceVersion     string               `json:"workspaceVersion"`
 	LaunchJupyterOnStart bool                 `json:"launchJupyterOnStart"`

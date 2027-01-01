@@ -3,6 +3,7 @@ package gpucreate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,15 +12,16 @@ import (
 
 	devplanev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 
+	"connectrpc.com/connect"
 	"github.com/brevdev/brev-cli/pkg/cmd/gpusearch"
 	"github.com/brevdev/brev-cli/pkg/entity"
 	breverrors "github.com/brevdev/brev-cli/pkg/errors"
 	"github.com/brevdev/brev-cli/pkg/store"
 	"github.com/brevdev/brev-cli/pkg/terminal"
-	resty "github.com/go-resty/resty/v2"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 )
 
 // backgroundContext and canceledContext are context builders for table-driven
@@ -97,7 +99,7 @@ func (m *MockGPUCreateStore) GetEnvironment(_ context.Context, environmentID str
 	return env, nil
 }
 
-func (m *MockGPUCreateStore) CreateWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
+func (m *MockGPUCreateStore) CreateCloudWorkspace(_ context.Context, organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
 	m.CreateAttempts = append(m.CreateAttempts, options.InstanceType)
 	// Check for type-specific errors first
 	if err, ok := m.CreateErrorTypes[options.InstanceType]; ok {
@@ -148,10 +150,6 @@ func (m *MockGPUCreateStore) GetLaunchableLifeCycleScript(launchableID, scriptID
 	return &store.LifeCycleScriptResponse{
 		Attrs: &store.LifeCycleScriptAttr{ID: scriptID, Script: "echo mock-script"},
 	}, nil
-}
-
-func (m *MockGPUCreateStore) RedeemCouponCode(organizationID string, code string) (*store.RedeemCouponCodeResponse, error) {
-	return &store.RedeemCouponCodeResponse{}, nil
 }
 
 func (m *MockGPUCreateStore) GetInstanceTypes(_ bool) (*gpusearch.InstanceTypesResponse, error) {
@@ -369,7 +367,7 @@ func TestApplyLaunchableConfig(t *testing.T) { //nolint:funlen // test
 		// Location / sub-location
 		assert.Equal(t, "us-west1", cwOptions.Location)
 		assert.Equal(t, "us-west1-b", cwOptions.SubLocation)
-		assert.Equal(t, "projects/example/global/images/custom-image", cwOptions.BaseImage)
+		assert.Empty(t, cwOptions.BaseImage)
 		// Storage with Gi suffix
 		assert.Equal(t, "256Gi", cwOptions.DiskStorage)
 		// Build config
@@ -387,15 +385,6 @@ func TestApplyLaunchableConfig(t *testing.T) { //nolint:funlen // test
 		assert.NotNil(t, cwOptions.Files)
 		// LaunchableConfig
 		assert.Equal(t, "env-abc123", cwOptions.LaunchableConfig.ID)
-		// Labels
-		labels, ok := cwOptions.Labels.(map[string]string)
-		assert.True(t, ok)
-		assert.Equal(t, "env-abc123", labels["launchableId"])
-		assert.Equal(t, "n2-standard-4", labels["launchableInstanceType"])
-		assert.Equal(t, "GCP", labels["cloudCredId"])
-		assert.NotContains(t, labels, "workspaceGroupId")
-		assert.Equal(t, "user-1", labels["launchableCreatedByUserId"])
-		assert.Equal(t, "org-1", labels["launchableCreatedByOrgId"])
 	})
 
 	t.Run("preserves existing cloud credential", func(t *testing.T) {
@@ -582,26 +571,6 @@ func TestApplyLaunchableConfig(t *testing.T) { //nolint:funlen // test
 			{Port: "22", AllowedIPs: "user-ip"},
 		}, resolved)
 	})
-
-	t.Run("merges with existing labels", func(t *testing.T) {
-		cwOptions := &store.CreateWorkspacesOptions{
-			Labels: map[string]string{"existingKey": "existingValue"},
-		}
-		info := &store.LaunchableResponse{
-			CreateWorkspaceRequest: store.LaunchableWorkspaceRequest{
-				InstanceType: "n2-standard-4",
-			},
-			CreatedByUserID: "user-1",
-			CreatedByOrgID:  "org-1",
-		}
-
-		applyLaunchableConfig(cwOptions, "env-abc", info, nil)
-
-		labels, ok := cwOptions.Labels.(map[string]string)
-		assert.True(t, ok)
-		assert.Equal(t, "existingValue", labels["existingKey"])
-		assert.Equal(t, "env-abc", labels["launchableId"])
-	})
 }
 
 func TestToHostCIDR(t *testing.T) {
@@ -658,7 +627,6 @@ func TestLaunchableJSONWireFormat(t *testing.T) {
 	s := string(body)
 
 	assert.Contains(t, s, `"subLocation":"us-west1-b"`)
-	assert.Contains(t, s, `"baseImage":"projects/example/global/images/custom-image"`)
 	assert.Contains(t, s, `"firewallRules":`)
 	assert.Contains(t, s, `"port":"8080"`)
 	assert.Contains(t, s, `"port":"22"`)
@@ -1247,13 +1215,13 @@ func TestRunGPUCreateLifecycle(t *testing.T) {
 			wantErrHas:  []string{"failed to become ready", "InsufficientQuota"},
 		},
 		{
-			name:      "canceled context aborts before the success summary",
+			name:      "canceled context skips creation",
 			status:    devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_BUILDING,
 			parentCtx: canceledContext,
 			wantErrIs: context.Canceled,
 		},
 		{
-			name:      "expired parent deadline aborts before the success summary",
+			name:      "expired parent deadline skips creation",
 			status:    devplanev1.EnvironmentStatus_ENVIRONMENT_STATUS_BUILDING,
 			parentCtx: expiredDeadlineContext,
 			wantErrIs: context.DeadlineExceeded,
@@ -1287,6 +1255,7 @@ func TestRunGPUCreateLifecycle(t *testing.T) {
 			require.Error(t, err)
 			if tc.wantErrIs != nil {
 				assert.ErrorIs(t, err, tc.wantErrIs)
+				assert.Empty(t, mock.CreateAttempts)
 			}
 			for _, want := range tc.wantErrHas {
 				assert.ErrorContains(t, err, want)
@@ -1295,17 +1264,15 @@ func TestRunGPUCreateLifecycle(t *testing.T) {
 	}
 }
 
-// badRequestError returns the error the store produces for an HTTP 400 API response with the given body.
-func badRequestError(t *testing.T, body string) error {
+func devPlaneCreateError(t *testing.T, code connect.Code, domain, reason string) error {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(srv.Close)
-	resp, err := resty.New().R().Post(srv.URL)
-	require.NoError(t, err)
-	return store.NewHTTPResponseError(resp)
+	err := connect.NewError(code, errors.New("create rejected"))
+	if reason != "" {
+		detail, detailErr := connect.NewErrorDetail(&errdetails.ErrorInfo{Domain: domain, Reason: reason})
+		require.NoError(t, detailErr)
+		err.AddDetail(detail)
+	}
+	return err
 }
 
 // billingTestListing prices the instance types used by the billing rejection tests.
@@ -1332,10 +1299,10 @@ func runCreate(mock *MockGPUCreateStore, types []string, count int) (attempts, c
 }
 
 func TestRunGPUCreateBillingRejections(t *testing.T) {
-	creditExhausted := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"CREDIT_EXHAUSTED","message":"Credits are exhausted."}]}`)
-	insufficientCredits := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"INSUFFICIENT_CREDITS","message":"Insufficient credits to fund 30 minutes of runtime."}]}`)
-	spendingLimit := badRequestError(t, `{"errors":[{"type":"BadRequestError","code":"RESOURCE_LIMIT_EXCEEDED","message":"Organization spending limit exceeded. Contact support to increase your limit."}]}`)
-	unnamed := badRequestError(t, `{"errors":[{"type":"BadRequestError","message":"Bad Request"}]}`)
+	creditExhausted := devPlaneCreateError(t, connect.CodeFailedPrecondition, "brev.dev", "CREDIT_EXHAUSTED")
+	insufficientCredits := devPlaneCreateError(t, connect.CodeFailedPrecondition, "brev.dev", "INSUFFICIENT_CREDITS")
+	spendingLimit := devPlaneCreateError(t, connect.CodeFailedPrecondition, "brev.dev", "RESOURCE_LIMIT_EXCEEDED")
+	unnamed := devPlaneCreateError(t, connect.CodeInvalidArgument, "", "")
 
 	cases := []struct {
 		name         string
@@ -1429,6 +1396,29 @@ func TestRunGPUCreateBillingRejections(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunGPUCreateDuplicateNameStopsBeforeTryingOtherTypes(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.AllInstanceTypes = billingTestListing
+	mock.CreateErrorTypes["big"] = devPlaneCreateError(t, connect.CodeAlreadyExists, "brev.dev", "ENVIRONMENT_NAME_ALREADY_EXISTS")
+
+	attempts, created, err := runCreate(mock, []string{"big", "small"}, 1)
+	require.ErrorContains(t, err, "workspace 'repro' already exists")
+	assert.Equal(t, []string{"big"}, attempts)
+	assert.Empty(t, created)
+}
+
+func TestRunGPUCreateUnknownOutcomeStopsRemainingCreates(t *testing.T) {
+	mock := NewMockGPUCreateStore()
+	mock.AllInstanceTypes = billingTestListing
+	mock.CreateErrorTypes["big"] = store.ErrCreateOutcomeUnknown
+
+	attempts, created, err := runCreate(mock, []string{"big", "small"}, 2)
+	require.ErrorContains(t, err, `could not confirm whether instance "repro-1" was created`)
+	require.ErrorContains(t, err, "Check 'brev ls' before retrying")
+	assert.Equal(t, []string{"big"}, attempts)
+	assert.Empty(t, created)
 }
 
 func TestInlineLaunchableLifeCycleScript(t *testing.T) {
@@ -1643,7 +1633,7 @@ func TestCreateInstancesWithType(t *testing.T) {
 				logf:             func(string, ...interface{}) {},
 			}
 
-			result := ctx.createInstancesWithType(tc.spec, 0, 1)
+			result := ctx.createInstancesWithType(t.Context(), tc.spec, 0, 1)
 
 			assert.Equal(t, tc.wantHadFail, result.hadFailure)
 			assert.Len(t, result.successes, tc.wantSuccesses)
@@ -1685,7 +1675,7 @@ func TestCreateInstancesWithTypeKeepsMinDiskOverLaunchableStorage(t *testing.T) 
 		logf:             func(string, ...interface{}) {},
 	}
 
-	result := ctx.createInstancesWithType(InstanceSpec{Type: "n2-standard-4", DiskGB: 500}, 0, 1)
+	result := ctx.createInstancesWithType(t.Context(), InstanceSpec{Type: "n2-standard-4", DiskGB: 500}, 0, 1)
 
 	assert.False(t, result.hadFailure)
 	require.Len(t, mock.CreatedOptions, 1)

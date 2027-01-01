@@ -144,7 +144,7 @@ func (f *fakeLaunchStore) GetWorkspace(workspaceID string) (*entity.Workspace, e
 	return &entity.Workspace{ID: workspaceID, Status: entity.Running}, nil
 }
 
-func (f *fakeLaunchStore) CreateWorkspace(_ string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
+func (f *fakeLaunchStore) CreateCloudWorkspace(_ context.Context, _ string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error) {
 	f.created = append(f.created, options)
 	return &entity.Workspace{
 		ID:           "ws-1",
@@ -180,10 +180,6 @@ func (f *fakeLaunchStore) GetLaunchableLifeCycleScript(launchableID string, scri
 		return nil, errors.New("not used")
 	}
 	return f.lifecycle, nil
-}
-
-func (f *fakeLaunchStore) RedeemCouponCode(string, string) (*store.RedeemCouponCodeResponse, error) {
-	return &store.RedeemCouponCodeResponse{}, nil
 }
 
 func (f *fakeLaunchStore) GetInstanceTypes(bool) (*gpusearch.InstanceTypesResponse, error) {
@@ -408,6 +404,7 @@ func TestRemoteLaunchPassesManagedSecretBindingToCreate(t *testing.T) {
 	}}
 
 	err := runRemoteLaunch(remoteLaunchArgs{
+		ctx:          t.Context(),
 		terminal:     terminal.New(),
 		store:        launchStore,
 		launchableID: "env-abc",

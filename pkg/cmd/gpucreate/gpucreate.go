@@ -24,6 +24,8 @@ import (
 	"unicode"
 
 	devplanev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
+	"connectrpc.com/connect"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 
 	"github.com/brevdev/brev-cli/pkg/cmd/gpusearch"
 	"github.com/brevdev/brev-cli/pkg/cmd/util"
@@ -118,12 +120,11 @@ type GPUCreateStore interface {
 	GetAuthTokens() (*entity.AuthTokens, error)
 	GetCurrentUser() (*entity.User, error)
 	GetEnvironment(ctx context.Context, environmentID string) (*devplanev1.Environment, error)
-	CreateWorkspace(organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error)
+	CreateCloudWorkspace(ctx context.Context, organizationID string, options *store.CreateWorkspacesOptions) (*entity.Workspace, error)
 	DeleteWorkspace(ctx context.Context, workspaceID string) error
 	GetAllInstanceTypesWithCloudCreds(orgID string) (*gpusearch.AllInstanceTypesResponse, error)
 	GetLaunchable(launchableID string) (*store.LaunchableResponse, error)
 	GetLaunchableLifeCycleScript(launchableID, scriptID string) (*store.LifeCycleScriptResponse, error)
-	RedeemCouponCode(organizationID string, code string) (*store.RedeemCouponCodeResponse, error)
 }
 
 // Default filter values for automatic GPU selection
@@ -1063,7 +1064,7 @@ func (c *createContext) validateInstanceTypeAvailability(instanceType string) er
 }
 
 // createInstancesWithType attempts to create instances using a specific type
-func (c *createContext) createInstancesWithType(spec InstanceSpec, startIdx, count int) typeCreateResult {
+func (c *createContext) createInstancesWithType(ctx context.Context, spec InstanceSpec, startIdx, count int) typeCreateResult {
 	result := typeCreateResult{}
 
 	if c.opts.LaunchableID == "" {
@@ -1094,7 +1095,7 @@ func (c *createContext) createInstancesWithType(spec InstanceSpec, startIdx, cou
 		wg.Add(1)
 		go func(workerID int) {
 			defer wg.Done()
-			c.runWorker(workerID, spec, indicesToCreate, &result, &mu)
+			c.runWorker(ctx, workerID, spec, indicesToCreate, &result, &mu)
 		}(i)
 	}
 
@@ -1103,11 +1104,11 @@ func (c *createContext) createInstancesWithType(spec InstanceSpec, startIdx, cou
 }
 
 // runWorker processes instance creation requests from the channel
-func (c *createContext) runWorker(workerID int, spec InstanceSpec, indices <-chan int, result *typeCreateResult, mu *sync.Mutex) {
+func (c *createContext) runWorker(ctx context.Context, workerID int, spec InstanceSpec, indices <-chan int, result *typeCreateResult, mu *sync.Mutex) {
 	for idx := range indices {
 		// Check if we've already created enough, or the rest of this type would be rejected too
 		mu.Lock()
-		if len(result.successes) >= c.opts.Count || result.fatalError != nil || result.tooExpensive != nil {
+		if ctx.Err() != nil || len(result.successes) >= c.opts.Count || result.fatalError != nil || result.tooExpensive != nil {
 			mu.Unlock()
 			return
 		}
@@ -1121,7 +1122,7 @@ func (c *createContext) runWorker(workerID int, spec InstanceSpec, indices <-cha
 
 		c.logf("[Worker %d] Trying %s for instance '%s'...\n", workerID+1, spec.Type, instanceName)
 
-		workspace, err := c.createWorkspace(instanceName, spec)
+		workspace, err := c.createWorkspace(ctx, instanceName, spec)
 
 		mu.Lock()
 		if err != nil {
@@ -1143,20 +1144,44 @@ func (c *createContext) colorize(s string, colorFn func(string, ...interface{}) 
 
 // handleCreateError processes a failed instance creation (must be called with lock held)
 func (c *createContext) handleCreateError(workerID int, instanceType, instanceName string, err error, result *typeCreateResult) {
-	errStr := err.Error()
-	c.logf("[Worker %d] %s Failed: %s\n", workerID+1, c.colorize(instanceType, c.t.Yellow), errStr)
+	c.logf("[Worker %d] %s failed for %q: %s\n", workerID+1, c.colorize(instanceType, c.t.Yellow), instanceName, err)
 
 	result.hadFailure = true
+	if errors.Is(err, store.ErrCreateOutcomeUnknown) {
+		result.fatalError = fmt.Errorf("could not confirm whether instance %q was created. Check 'brev ls' before retrying", instanceName)
+		return
+	}
+	if result.fatalError != nil {
+		return
+	}
+	code := connect.CodeOf(err)
+	reason := createErrorReason(err)
 	switch {
-	case strings.Contains(errStr, "duplicate workspace"):
+	case code == connect.CodeAlreadyExists && reason == "ENVIRONMENT_NAME_ALREADY_EXISTS":
 		result.fatalError = fmt.Errorf("workspace '%s' already exists. Use a different name or delete the existing workspace", instanceName)
-	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeCreditExhausted):
+	case code == connect.CodeFailedPrecondition && reason == codeCreditExhausted:
 		result.fatalError = fmt.Errorf("organization '%s' is out of credits. Add credits and try again", c.org.Name)
-	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeInsufficientCredits):
+	case code == connect.CodeFailedPrecondition && reason == codeInsufficientCredits:
 		result.tooExpensive = fmt.Errorf("organization '%s' doesn't have enough credits to run %s for 30 minutes. Add credits or choose a cheaper instance type", c.org.Name, instanceType)
-	case store.IsHTTPErrorCode(err, http.StatusBadRequest, codeResourceLimitExceeded):
+	case code == connect.CodeFailedPrecondition && reason == codeResourceLimitExceeded:
 		result.tooExpensive = fmt.Errorf("%s would put organization '%s' over its hourly spending limit. Stop running instances, choose a cheaper instance type, or contact support to raise the limit", instanceType, c.org.Name)
 	}
+}
+
+// createErrorReason reads the cataloged reason attached by DevPlane.
+func createErrorReason(err error) string {
+	var connectErr *connect.Error
+	if !errors.As(err, &connectErr) {
+		return ""
+	}
+	for _, detail := range connectErr.Details() {
+		if value, err := detail.Value(); err == nil {
+			if info, ok := value.(*errdetails.ErrorInfo); ok && info.GetDomain() == "brev.dev" {
+				return info.GetReason()
+			}
+		}
+	}
+	return ""
 }
 
 // Codes the Brev API puts on billing rejections.
@@ -1265,25 +1290,20 @@ func (c *createContext) printSummary(workspaces []*entity.Workspace) {
 	}
 }
 
-// RunGPUCreate executes the GPU create with retry logic. parentCtx carries the
-// caller's deadline into the readiness polls.
+// RunGPUCreate executes GPU creation and readiness checks with the caller's context.
 func RunGPUCreate(parentCtx context.Context, t *terminal.Terminal, gpuCreateStore GPUCreateStore, opts GPUCreateOptions) error {
+	if err := parentCtx.Err(); err != nil {
+		return breverrors.WrapAndTrace(err)
+	}
 	ctx, err := newCreateContext(t, gpuCreateStore, opts)
 	if err != nil {
 		return err
 	}
 
-	// Auto-redeem coupon code if the launchable has one attached.
-	// This is silent — the UI doesn't surface coupon redemption to the user either.
-	// Failures are ignored; the coupon may already be redeemed.
-	if opts.LaunchableInfo != nil && opts.LaunchableInfo.CouponCode != "" {
-		_, _ = gpuCreateStore.RedeemCouponCode(ctx.org.ID, opts.LaunchableInfo.CouponCode)
-	}
-
 	ctx.logf("Attempting to create %d instance(s) with %d parallel attempts\n", opts.Count, opts.Parallel)
 	ctx.logf("Instance types to try: %s\n\n", formatInstanceSpecs(opts.InstanceTypes))
 
-	successfulWorkspaces, stopErr := ctx.createWithFallback()
+	successfulWorkspaces, stopErr := ctx.createWithFallback(parentCtx)
 
 	// Check if we created enough instances
 	if len(successfulWorkspaces) < opts.Count {
@@ -1295,6 +1315,9 @@ func RunGPUCreate(parentCtx context.Context, t *terminal.Terminal, gpuCreateStor
 			}
 		}
 		if stopErr != nil {
+			if errors.Is(stopErr, context.Canceled) || errors.Is(stopErr, context.DeadlineExceeded) {
+				return breverrors.WrapAndTrace(stopErr)
+			}
 			return breverrors.NewValidationError(stopErr.Error())
 		}
 		return breverrors.NewValidationError(fmt.Sprintf("could only create %d/%d instances", len(successfulWorkspaces), opts.Count))
@@ -1309,12 +1332,15 @@ func RunGPUCreate(parentCtx context.Context, t *terminal.Terminal, gpuCreateStor
 	return nil
 }
 
-func (c *createContext) createWithFallback() ([]*entity.Workspace, error) {
+func (c *createContext) createWithFallback(ctx context.Context) ([]*entity.Workspace, error) {
 	var created []*entity.Workspace
 	var tooExpensive error
 	maxCost := math.Inf(1)
 
 	for i, spec := range c.opts.InstanceTypes {
+		if err := ctx.Err(); err != nil {
+			return created, breverrors.WrapAndTrace(err)
+		}
 		if len(created) >= c.opts.Count {
 			break
 		}
@@ -1326,12 +1352,14 @@ func (c *createContext) createWithFallback() ([]*entity.Workspace, error) {
 		remaining := c.opts.Count - len(created)
 		c.logf("Trying %s for %d instance(s)...\n", spec.Type, remaining)
 
-		result := c.createInstancesWithType(spec, len(created), remaining)
+		result := c.createInstancesWithType(ctx, spec, len(created), remaining)
 		created = append(created, result.successes...)
 
 		switch {
 		case result.fatalError != nil:
 			return created, result.fatalError
+		case ctx.Err() != nil:
+			return created, breverrors.WrapAndTrace(ctx.Err())
 		case result.tooExpensive != nil && !priced:
 			// Without this type's price there is no telling which types are cheaper.
 			return created, result.tooExpensive
@@ -1371,7 +1399,7 @@ func (c *createContext) hourlyCost(spec InstanceSpec) (float64, bool) {
 }
 
 // createWorkspace creates a workspace with the specified instance type and name
-func (c *createContext) createWorkspace(name string, spec InstanceSpec) (*entity.Workspace, error) {
+func (c *createContext) createWorkspace(ctx context.Context, name string, spec InstanceSpec) (*entity.Workspace, error) {
 	clusterID := config.GlobalConfig.GetDefaultClusterID()
 	cwOptions := store.NewCreateWorkspacesOptions(clusterID, name)
 	cwOptions.WithInstanceType(spec.Type)
@@ -1411,7 +1439,7 @@ func (c *createContext) createWorkspace(name string, spec InstanceSpec) (*entity
 		))
 	}
 
-	workspace, err := c.store.CreateWorkspace(c.org.ID, cwOptions)
+	workspace, err := c.store.CreateCloudWorkspace(ctx, c.org.ID, cwOptions)
 	if err != nil {
 		return nil, breverrors.WrapAndTrace(err)
 	}
@@ -1523,7 +1551,6 @@ func applyLaunchableConfig(cwOptions *store.CreateWorkspacesOptions, launchableI
 	applyLaunchableWorkspaceRequest(cwOptions, info.CreateWorkspaceRequest)
 	applyLaunchableBuildRequest(cwOptions, info.BuildRequest)
 	applyLaunchableFile(cwOptions, info.File)
-	applyLaunchableLabels(cwOptions, launchableID, info)
 }
 
 func applyLaunchableWorkspaceRequest(cwOptions *store.CreateWorkspacesOptions, wsReq store.LaunchableWorkspaceRequest) {
@@ -1538,10 +1565,6 @@ func applyLaunchableWorkspaceRequest(cwOptions *store.CreateWorkspacesOptions, w
 	if wsReq.SubLocation != "" {
 		cwOptions.SubLocation = wsReq.SubLocation
 	}
-	if wsReq.ImageID != "" {
-		cwOptions.BaseImage = wsReq.ImageID
-	}
-
 	// Disk storage — the API may return a bare number (e.g., "256") or with
 	// a unit suffix (e.g., "256Gi"). The server's ParseDiskStorage expects a
 	// Kubernetes quantity suffix, so append "Gi" only when the value is purely numeric.
@@ -1588,27 +1611,8 @@ func normalizeLaunchableDockerCompose(dockerCompose *store.DockerCompose) *store
 func applyLaunchableFile(cwOptions *store.CreateWorkspacesOptions, file *store.LaunchableFile) {
 	// Files from launchable
 	if file != nil {
-		cwOptions.Files = []map[string]string{
-			{"url": file.URL, "path": file.Path},
-		}
+		cwOptions.Files = []store.LaunchableFile{*file}
 	}
-}
-
-func applyLaunchableLabels(cwOptions *store.CreateWorkspacesOptions, launchableID string, info *store.LaunchableResponse) {
-	// Labels for tracking and UI rendering — merge with any existing labels
-	var labels map[string]string
-	if existing, ok := cwOptions.Labels.(map[string]string); ok && existing != nil {
-		labels = existing
-	} else {
-		labels = make(map[string]string)
-	}
-	labels["launchableId"] = launchableID
-	labels["launchableInstanceType"] = info.CreateWorkspaceRequest.InstanceType
-	labels["cloudCredId"] = cwOptions.CloudCredID
-	labels["launchableCreatedByUserId"] = info.CreatedByUserID
-	labels["launchableCreatedByOrgId"] = info.CreatedByOrgID
-	labels["launchableRawURL"] = "/launchable/deploy/now?launchableID=" + launchableID
-	cwOptions.Labels = labels
 }
 
 // resolveFirewallRulesClientIP fills ClientIPs on any "user-ip" rule that
