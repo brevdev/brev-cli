@@ -94,33 +94,28 @@ func TestEnrichWorkspacesWithSSHAccess_UsesCurrentUsersPort(t *testing.T) {
 		t.Fatalf("requested environment %q, want %q", client.request.GetEnvironmentId(), workspace.ID)
 	}
 	options := client.request.GetAttachedDataOptions()
-	if !options.GetInstance() || !options.GetInstanceType() || !options.GetSshAccess() || options.GetSysUsers() {
-		t.Fatalf("missing SSH attachment options: %+v", options)
+	if !options.GetInstance() || !options.GetSshAccess() || options.GetInstanceType() || options.GetSysUsers() {
+		t.Fatalf("unexpected SSH attachment options: %+v", options)
 	}
 	if client.networkRequest.GetEnvironmentId() != workspace.ID {
 		t.Fatalf("requested network environment %q, want %q", client.networkRequest.GetEnvironmentId(), workspace.ID)
 	}
 }
 
-func TestResolveWorkspaceSSHSelectsDefaultHostAliasOnlyForVMs(t *testing.T) {
+func TestResolveWorkspaceSSHSelectsDefaultHostAliasForVMAndCompose(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		build        *devplanev1.EnvironmentBuild
-		instanceType *devplanev1.InstanceType
-		wantDefault  bool
+		name        string
+		build       *devplanev1.EnvironmentBuild
+		wantDefault bool
 	}{
 		{name: "VM", build: &devplanev1.EnvironmentBuild{Vm: &devplanev1.VMBuild{}}, wantDefault: true},
 		{name: "Compose", build: &devplanev1.EnvironmentBuild{DockerCompose: &devplanev1.DockerComposeBuild{}}, wantDefault: true},
-		{name: "legacy VM", instanceType: &devplanev1.InstanceType{}, wantDefault: true},
-		{name: "Docker on VM", build: &devplanev1.EnvironmentBuild{Container: &devplanev1.ContainerBuild{}}, instanceType: &devplanev1.InstanceType{}},
-		{name: "container provider", build: &devplanev1.EnvironmentBuild{Vm: &devplanev1.VMBuild{}}, instanceType: &devplanev1.InstanceType{IsContainer: true}},
-		{name: "unrecognized build", build: &devplanev1.EnvironmentBuild{}, instanceType: &devplanev1.InstanceType{}},
-		{name: "unknown mode"},
+		{name: "standalone container", build: &devplanev1.EnvironmentBuild{Container: &devplanev1.ContainerBuild{}}},
+		{name: "empty build", build: &devplanev1.EnvironmentBuild{}},
+		{name: "missing build"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := &stubEnvironmentSSHClient{environment: &devplanev1.Environment{
-				Build: tc.build, InstanceType: tc.instanceType,
-			}}
+			client := &stubEnvironmentSSHClient{environment: &devplanev1.Environment{Build: tc.build}}
 			workspace, err := resolveWorkspaceSSH(t.Context(), client, "user-1", entity.Workspace{ID: "env-1"})
 			if err != nil {
 				t.Fatal(err)
