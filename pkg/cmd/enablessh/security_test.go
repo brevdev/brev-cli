@@ -32,11 +32,17 @@ PubkeyAcceptedAlgorithms rsa-sha2-256-cert-v01@openssh.com`,
 		{
 			name:   "password enabled by default",
 			config: base + "passwordauthentication yes\nauthenticationmethods any",
-			want:   []string{"PasswordAuthentication"},
+			want:   []string{"PasswordAuthentication is enabled"},
 		},
 		{
-			name:   "both methods require another factor",
+			name:   "password enabled as a second factor",
 			config: both + "AuthenticationMethods publickey,password keyboard-interactive:pam,publickey",
+			want:   []string{"PasswordAuthentication is enabled"},
+		},
+		{
+			name:   "password enabled but login policy only uses keys",
+			config: base + "PasswordAuthentication yes\nAuthenticationMethods publickey",
+			want:   []string{"PasswordAuthentication is enabled"},
 		},
 		{
 			name:   "password is an alternative to MFA",
@@ -127,6 +133,17 @@ func TestSSHSecurityWarnings(t *testing.T) {
 		name, script string
 		want         []string
 	}{
+		{
+			name: "one password warning across different login policies",
+			script: `echo 'port 2222'
+echo 'ciphers aes256-ctr'
+echo 'passwordauthentication yes'
+case "$3" in
+  lport=2222,user=alice) echo 'authenticationmethods publickey,password' ;;
+  *) echo 'authenticationmethods any' ;;
+esac`,
+			want: []string{"PasswordAuthentication is enabled"},
+		},
 		{
 			name: "checks port defaults and both Match contexts",
 			script: `echo 'port 2222'
