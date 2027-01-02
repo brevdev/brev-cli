@@ -32,22 +32,28 @@ PubkeyAcceptedAlgorithms rsa-sha2-256-cert-v01@openssh.com`,
 		{
 			name:   "password enabled by default",
 			config: base + "passwordauthentication yes\nauthenticationmethods any",
-			want:   []string{"PasswordAuthentication is enabled"},
+			want:   []string{"password-only login"},
 		},
 		{
 			name:   "password enabled as a second factor",
 			config: both + "AuthenticationMethods publickey,password keyboard-interactive:pam,publickey",
-			want:   []string{"PasswordAuthentication is enabled"},
+		},
+		{
+			name:   "password plus a required PAM challenge",
+			config: both + "AuthenticationMethods password,keyboard-interactive:pam",
+		},
+		{
+			name:   "key plus a required PAM challenge",
+			config: both + "AuthenticationMethods publickey,keyboard-interactive:pam",
 		},
 		{
 			name:   "password enabled but login policy only uses keys",
 			config: base + "PasswordAuthentication yes\nAuthenticationMethods publickey",
-			want:   []string{"PasswordAuthentication is enabled"},
 		},
 		{
 			name:   "password is an alternative to MFA",
 			config: both + "AuthenticationMethods publickey,keyboard-interactive:pam password",
-			want:   []string{"PasswordAuthentication"},
+			want:   []string{"password-only login"},
 		},
 		{
 			name:   "keyboard interactive may allow passwords",
@@ -134,7 +140,7 @@ func TestSSHSecurityWarnings(t *testing.T) {
 		want         []string
 	}{
 		{
-			name: "one password warning across different login policies",
+			name: "port defaults allow passwords even if the selected user requires MFA",
 			script: `echo 'port 2222'
 echo 'ciphers aes256-ctr'
 echo 'passwordauthentication yes'
@@ -142,7 +148,7 @@ case "$3" in
   lport=2222,user=alice) echo 'authenticationmethods publickey,password' ;;
   *) echo 'authenticationmethods any' ;;
 esac`,
-			want: []string{"PasswordAuthentication is enabled"},
+			want: []string{"password-only login"},
 		},
 		{
 			name: "checks port defaults and both Match contexts",

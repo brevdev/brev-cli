@@ -119,13 +119,13 @@ func configWarnings(out []byte, port int32, user, target string) []string {
 func loginWarnings(config map[string][]string) []string {
 	var warnings []string
 	enabled := func(name string) bool { return slices.Contains(config[name], "yes") }
-	// Warn on the setting even if AuthenticationMethods requires another factor.
-	if enabled("passwordauthentication") {
-		warnings = append(warnings, "PasswordAuthentication is enabled. To reduce the risk from weak passwords, set PasswordAuthentication no if your login policy allows it.")
+	methods := config["authenticationmethods"]
+	if enabled("passwordauthentication") && allowsSingleMethod(methods, "password") {
+		warnings = append(warnings, "PasswordAuthentication may allow password-only login. Require a key or a second factor on every login path.")
 	}
 	keyboardInteractive := enabled("kbdinteractiveauthentication") || enabled("challengeresponseauthentication")
-	if keyboardInteractive && allowsStandaloneKeyboardInteractive(config["authenticationmethods"]) {
-		warnings = append(warnings, "KbdInteractiveAuthentication may accept passwords without a key. Check your PAM or MFA policy.")
+	if keyboardInteractive && allowsSingleMethod(methods, "keyboard-interactive") {
+		warnings = append(warnings, "Brev cannot verify whether KbdInteractiveAuthentication requires MFA. Check that your PAM policy rejects password-only login.")
 	}
 	if enabled("permitemptypasswords") {
 		warnings = append(warnings, "PermitEmptyPasswords is enabled. Set PermitEmptyPasswords no.")
@@ -146,12 +146,13 @@ func listensOnPort(config map[string][]string, port int32) bool {
 	return false
 }
 
-// AuthenticationMethods separates alternatives with spaces and factors with
-// commas. A keyboard-interactive challenge may just be a second factor.
-func allowsStandaloneKeyboardInteractive(methods []string) bool {
+// AuthenticationMethods separates alternatives with spaces and required
+// methods with commas. A standalone alternative can bypass an MFA requirement.
+func allowsSingleMethod(methods []string, method string) bool {
 	for _, alternative := range methods {
+		// A device suffix like ":pam" is part of the method, not a second factor.
 		name, _, _ := strings.Cut(alternative, ":")
-		if alternative == "any" || (!strings.Contains(alternative, ",") && name == "keyboard-interactive") {
+		if alternative == "any" || (!strings.Contains(alternative, ",") && name == method) {
 			return true
 		}
 	}
