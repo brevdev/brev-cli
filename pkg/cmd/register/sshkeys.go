@@ -98,26 +98,40 @@ func ResolveSSHAccessPort(
 	reg *DeviceRegistration,
 	node *nodev1.ExternalNode,
 ) (string, error) {
-	ports := node.GetPorts()
-	if len(ports) == 0 {
-		return openPortForSSHAccess(ctx, t, prompter, nodeClients, tokenProvider, reg)
+	port, id, err := PromptSSHAccessPort(ctx, t, prompter, node)
+	if err != nil || id != "" {
+		return id, err
+	}
+	return OpenSSHPort(ctx, t, nodeClients, tokenProvider, reg, port)
+}
+
+// PromptSSHAccessPort selects a destination without opening it, so the caller
+// can check the server first. Only legacy nodes offer existing port IDs.
+func PromptSSHAccessPort(ctx context.Context, t *terminal.Terminal, prompter SSHAccessPrompter, legacyNode *nodev1.ExternalNode) (port int32, existingID string, err error) {
+	if ports := legacyNode.GetPorts(); len(ports) > 0 {
+		t.Vprint("")
+		choice := prompter.Select("SSH port", []string{PortChoiceUseExisting, PortChoiceOpenNew})
+		switch choice {
+		case PortChoiceUseExisting:
+			selected, err := SelectPortFromList(ctx, t, prompter, ports)
+			if err != nil {
+				return 0, "", err
+			}
+			t.Vprintf("  Using port %s.\n", FormatPortLabel(selected))
+			port = selected.GetServerPort()
+			if port == 0 {
+				port = selected.GetPortNumber()
+			}
+			return port, selected.GetPortId(), nil
+		case PortChoiceOpenNew:
+			// Prompt for the destination below.
+		default:
+			return 0, "", fmt.Errorf("invalid port choice %q", choice)
+		}
 	}
 
-	t.Vprint("")
-	choice := prompter.Select("SSH port", []string{PortChoiceUseExisting, PortChoiceOpenNew})
-	switch choice {
-	case PortChoiceUseExisting:
-		selected, err := SelectPortFromList(ctx, t, prompter, ports)
-		if err != nil {
-			return "", err
-		}
-		t.Vprintf("  Using port %s.\n", FormatPortLabel(selected))
-		return selected.GetPortId(), nil
-	case PortChoiceOpenNew:
-		return openPortForSSHAccess(ctx, t, prompter, nodeClients, tokenProvider, reg)
-	default:
-		return "", fmt.Errorf("invalid port choice %q", choice)
-	}
+	port, err = PromptSSHPort(t, prompter)
+	return port, "", err
 }
 
 // FormatPortLabel formats a port as "nodePort->connectPort" (e.g. "11640->22").
@@ -260,22 +274,6 @@ func RemoveAuthorizedKeyLine(u *user.User, line string) error {
 		return fmt.Errorf("writing authorized_keys: %w", err)
 	}
 	return nil
-}
-
-func openPortForSSHAccess(
-	ctx context.Context,
-	t *terminal.Terminal,
-	inputter terminal.LineInputter,
-	nodeClients externalnode.NodeClientFactory,
-	tokenProvider externalnode.TokenProvider,
-	reg *DeviceRegistration,
-) (string, error) {
-	t.Vprint("")
-	port, err := PromptSSHPort(t, inputter)
-	if err != nil {
-		return "", fmt.Errorf("invalid port: %w", err)
-	}
-	return OpenSSHPort(ctx, t, nodeClients, tokenProvider, reg, port)
 }
 
 // OpenSSHPort calls the OpenPort RPC to allocate a port on the node for SSH access.

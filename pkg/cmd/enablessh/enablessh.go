@@ -34,6 +34,7 @@ type enableSSHDeps struct {
 	nodeClients       externalnode.NodeClientFactory
 	registrationStore register.RegistrationStore
 	prompter          register.SSHAccessPrompter
+	securityWarnings  func(context.Context, string, int32) []string
 	// currentUser resolves the OS user for authorized_keys operations.
 	currentUser func() (*user.User, error)
 	lookupUser  func(string) (*user.User, error)
@@ -45,6 +46,7 @@ func defaultEnableSSHDeps() enableSSHDeps {
 		nodeClients:       register.DefaultNodeClientFactory{},
 		registrationStore: register.NewFileRegistrationStore(),
 		prompter:          register.TerminalPrompter{},
+		securityWarnings:  sshSecurityWarnings,
 		currentUser:       user.Current,
 		lookupUser:        user.Lookup,
 	}
@@ -58,9 +60,16 @@ func NewCmdEnableSSH(t *terminal.Terminal, store EnableSSHStore) *cobra.Command 
 		Annotations:           map[string]string{"configuration": ""},
 		Use:                   "enable-ssh",
 		DisableFlagsInUseLine: true,
-		Short:                 "Trust the Brev certificate authority on this device for SSH",
-		Long:                  "Writes the Brev certificate authority to authorized_keys, allowing this device to be an SSH target. Interactive mode prompts for the Linux user and SSH port. Non-interactive mode requires --ssh-port; --linux-user defaults to the current user. Users are granted access with 'brev grant-ssh'.",
-		Example:               "  # Interactive\n  brev enable-ssh\n\n  # Non-interactive (SSH port required; --linux-user defaults to the current user)\n  brev enable-ssh --ssh-port 22\n  brev enable-ssh --linux-user ubuntu --ssh-port 22",
+		Short:                 "Enable SSH access to this device over the internet",
+		Long: `Writes the Brev certificate authority to authorized_keys and exposes the SSH port
+to the internet. Existing SSH login methods remain available independently of Brev grants.
+Use 'brev grant-ssh' to grant access to Brev users.
+
+Brev checks the local OpenSSH configuration for risky settings before enabling access.
+Interactive mode prompts for the Linux user and SSH port and asks before continuing
+if the check finds risks or cannot verify the server. Non-interactive mode requires
+--ssh-port, defaults to the current Linux user and prints warnings without prompting.`,
+		Example: "  # Interactive\n  brev enable-ssh\n\n  # Non-interactive (SSH port required; --linux-user defaults to the current user)\n  brev enable-ssh --ssh-port 22\n  brev enable-ssh --linux-user ubuntu --ssh-port 22",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			interactive := !cmd.Flags().Changed("linux-user") && !cmd.Flags().Changed("ssh-port")
 			return runEnableSSH(cmd.Context(), t, store, defaultEnableSSHDeps(), enableSSHOpts{
@@ -121,6 +130,7 @@ func enableSSH(
 	t.Vprintf("  Linux user: %s\n", linuxUsername)
 	t.Vprint("")
 
+	var legacyNode *nodev1.ExternalNode
 	caPublicKey := reg.CertificateAuthority
 	if caPublicKey == "" {
 		node, err := fetchRegisteredNode(ctx, deps, s, reg)
@@ -128,9 +138,26 @@ func enableSSH(
 			return fmt.Errorf("enable SSH failed: %w", err)
 		}
 		if node.GetLabels()[sshcert.LabelKeySSHProvider] != sshcert.SSHProviderCertAuth {
-			return legacyEnableSSH(ctx, t, deps, s, reg, node, linuxUsername, opts)
+			legacyNode = node
 		}
 		caPublicKey = node.GetCertificateAuthority()
+	}
+
+	var existingID string
+	if opts.interactive {
+		opts.sshPort, existingID, err = register.PromptSSHAccessPort(ctx, t, deps.prompter, legacyNode)
+		if err != nil {
+			return fmt.Errorf("reading SSH port: %w", err)
+		}
+	}
+
+	proceed, err := checkSSHSecurity(ctx, t, deps, linuxUsername, opts)
+	if err != nil || !proceed {
+		return err
+	}
+
+	if legacyNode != nil {
+		return legacyEnableSSH(ctx, t, deps, s, reg, legacyNode, linuxUsername, opts, existingID)
 	}
 
 	if err := installCertAuthority(linuxUser, caPublicKey, reg.ExternalNodeID, linuxUsername); err != nil {
@@ -138,25 +165,47 @@ func enableSSH(
 	}
 	t.Vprint(t.Green("  Certificate authority written to authorized_keys."))
 
-	if err := ensureSSHPort(ctx, t, deps, s, reg, opts); err != nil {
+	if err := ensureSSHPort(ctx, t, deps, s, reg, opts.sshPort); err != nil {
 		return fmt.Errorf("enable SSH failed: %w", err)
 	}
 
 	t.Vprint("")
-	t.Vprint(t.Green("SSH enabled on this device. No one has SSH access yet — grant it with: brev grant-ssh"))
+	t.Vprint(t.Green("SSH enabled on this device. Grant Brev users access with 'brev grant-ssh'."))
 	return nil
 }
 
-func ensureSSHPort(ctx context.Context, t *terminal.Terminal, deps enableSSHDeps, s EnableSSHStore, reg *register.DeviceRegistration, opts enableSSHOpts) error {
-	sshPort := opts.sshPort
-	if opts.interactive {
-		var err error
-		sshPort, err = register.PromptSSHPort(t, deps.prompter)
-		if err != nil {
-			return fmt.Errorf("reading SSH port: %w", err)
-		}
+func checkSSHSecurity(ctx context.Context, t *terminal.Terminal, deps enableSSHDeps, username string, opts enableSSHOpts) (bool, error) {
+	warnings := deps.securityWarnings(ctx, username, opts.sshPort)
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("checking SSH configuration: %w", err)
+	}
+	if len(warnings) == 0 {
+		return true, nil
 	}
 
+	t.Eprint(t.Yellow("SSH security warning for port %d", opts.sshPort))
+	t.Eprint("Anyone on the internet may attempt to sign in, even without a Brev grant.")
+	for _, warning := range warnings {
+		t.Eprintf("  - %s\n", warning)
+	}
+	if !opts.interactive {
+		return true, nil
+	}
+
+	answer, err := deps.prompter.InputLine(t, "Continue enabling SSH? [y/N]")
+	if err != nil {
+		return false, fmt.Errorf("confirming SSH access: %w", err)
+	}
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "y", "yes":
+		return true, nil
+	default:
+		t.Vprint("SSH setup canceled.")
+		return false, nil
+	}
+}
+
+func ensureSSHPort(ctx context.Context, t *terminal.Terminal, deps enableSSHDeps, s EnableSSHStore, reg *register.DeviceRegistration, sshPort int32) error {
 	ports, err := fetchRegisteredNode(ctx, deps, s, reg)
 	if err != nil {
 		t.Vprintf("  %s\n", t.Yellow(fmt.Sprintf("Note: could not check existing ports: %v", err)))
@@ -265,15 +314,18 @@ func legacyEnableSSH(
 	node *nodev1.ExternalNode,
 	linuxUsername string,
 	opts enableSSHOpts,
+	brevPortID string,
 ) error {
 	brevUser, err := s.GetCurrentUser()
 	if err != nil {
 		return fmt.Errorf("enable SSH failed: %w", err)
 	}
 
-	brevPortID, err := resolveLegacySSHPort(ctx, t, deps, s, reg, node, opts)
-	if err != nil {
-		return fmt.Errorf("enable SSH failed: %w", err)
+	if brevPortID == "" {
+		brevPortID, err = resolveLegacySSHPort(ctx, t, deps, s, reg, node, opts)
+		if err != nil {
+			return fmt.Errorf("enable SSH failed: %w", err)
+		}
 	}
 
 	if err := register.SetupAndRegisterNodeSSHAccess(ctx, t, deps.nodeClients, s, reg, brevUser, linuxUsername, brevPortID); err != nil {
@@ -294,25 +346,27 @@ func resolveLegacySSHPort(
 	node *nodev1.ExternalNode,
 	opts enableSSHOpts,
 ) (string, error) {
+	port := opts.sshPort
 	if opts.interactive {
-		portID, err := register.ResolveSSHAccessPort(ctx, t, deps.prompter, deps.nodeClients, s, reg, node)
+		// The user explicitly chose to open a new port.
+		id, err := register.OpenSSHPort(ctx, t, deps.nodeClients, s, reg, port)
 		if err != nil {
-			return "", fmt.Errorf("resolve SSH access port: %w", err)
+			return "", fmt.Errorf("open SSH port: %w", err)
 		}
-		return portID, nil
+		return id, nil
 	}
-	if p := findExistingSSHPort(node, opts.sshPort); p != nil {
+	if p := findExistingSSHPort(node, port); p != nil {
 		t.Vprintf("  SSH port already allocated (%s).\n", register.FormatPortLabel(p))
 		return p.GetPortId(), nil
 	}
 
-	portID, err := register.OpenSSHPort(ctx, t, deps.nodeClients, s, reg, opts.sshPort)
+	portID, err := register.OpenSSHPort(ctx, t, deps.nodeClients, s, reg, port)
 	if err == nil {
 		return portID, nil
 	}
 	refreshed, refreshErr := fetchRegisteredNode(ctx, deps, s, reg)
 	if refreshErr == nil {
-		if p := findExistingSSHPort(refreshed, opts.sshPort); p != nil {
+		if p := findExistingSSHPort(refreshed, port); p != nil {
 			t.Vprintf("  SSH port already allocated (%s).\n", register.FormatPortLabel(p))
 			return p.GetPortId(), nil
 		}

@@ -13,6 +13,7 @@ import (
 	nodev1connect "buf.build/gen/go/brevdev/devplane/connectrpc/go/devplaneapi/v1/devplaneapiv1connect"
 	nodev1 "buf.build/gen/go/brevdev/devplane/protocolbuffers/go/devplaneapi/v1"
 	"connectrpc.com/connect"
+	"github.com/stretchr/testify/require"
 
 	"github.com/brevdev/brev-cli/pkg/cmd/register"
 	"github.com/brevdev/brev-cli/pkg/entity"
@@ -305,8 +306,9 @@ func startFakeServer(t *testing.T, svc *fakeNodeService) enableSSHDeps {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	return enableSSHDeps{
-		nodeClients: mockNodeClientFactory{serverURL: server.URL},
-		prompter:    mockSelector{},
+		nodeClients:      mockNodeClientFactory{serverURL: server.URL},
+		prompter:         mockSelector{},
+		securityWarnings: func(context.Context, string, int32) []string { return nil },
 	}
 }
 
@@ -360,7 +362,7 @@ func Test_isPortAlreadyAllocatedError(t *testing.T) {
 	}
 }
 
-func Test_ensureSSHPortPromptsThenReusesSelectedPort(t *testing.T) {
+func Test_ensureSSHPortReusesSelectedPort(t *testing.T) {
 	svc := &fakeNodeService{
 		getNodeFn: func(_ *nodev1.GetNodeRequest) (*nodev1.GetNodeResponse, error) {
 			return &nodev1.GetNodeResponse{ExternalNode: &nodev1.ExternalNode{Ports: []*nodev1.Port{
@@ -371,7 +373,7 @@ func Test_ensureSSHPortPromptsThenReusesSelectedPort(t *testing.T) {
 	deps := startFakeServer(t, svc)
 	reg := &register.DeviceRegistration{ExternalNodeID: "unode_abc", OrgID: "org_1"}
 
-	if err := ensureSSHPort(context.Background(), terminal.New(), deps, &mockEnableSSHStore{}, reg, enableSSHOpts{interactive: true}); err != nil {
+	if err := ensureSSHPort(context.Background(), terminal.New(), deps, &mockEnableSSHStore{}, reg, 22); err != nil {
 		t.Fatalf("ensureSSHPort: %v", err)
 	}
 	if svc.openCalls != 0 {
@@ -388,12 +390,9 @@ func Test_ensureSSHPortDoesNotAssumeExistingDifferentPort(t *testing.T) {
 		},
 	}
 	deps := startFakeServer(t, svc)
-	deps.prompter = mockSelector{inputLineFunc: func(*terminal.Terminal, string) (string, error) {
-		return "2222", nil
-	}}
 	reg := &register.DeviceRegistration{ExternalNodeID: "unode_abc", OrgID: "org_1"}
 
-	if err := ensureSSHPort(context.Background(), terminal.New(), deps, &mockEnableSSHStore{}, reg, enableSSHOpts{interactive: true}); err != nil {
+	if err := ensureSSHPort(context.Background(), terminal.New(), deps, &mockEnableSSHStore{}, reg, 2222); err != nil {
 		t.Fatalf("ensureSSHPort: %v", err)
 	}
 	if svc.openCalls != 1 {
@@ -419,40 +418,11 @@ func Test_ensureSSHPortTreatsCreateErrorAsSuccessWhenPortNowExists(t *testing.T)
 	deps := startFakeServer(t, svc)
 	reg := &register.DeviceRegistration{ExternalNodeID: "unode_abc", OrgID: "org_1"}
 
-	if err := ensureSSHPort(context.Background(), terminal.New(), deps, &mockEnableSSHStore{}, reg, enableSSHOpts{interactive: true}); err != nil {
+	if err := ensureSSHPort(context.Background(), terminal.New(), deps, &mockEnableSSHStore{}, reg, 22); err != nil {
 		t.Fatalf("ensureSSHPort: %v", err)
 	}
 	if svc.openCalls != 1 || getCalls != 2 {
 		t.Fatalf("got OpenPort calls=%d GetNode calls=%d, want 1 and 2", svc.openCalls, getCalls)
-	}
-}
-
-func Test_ensureSSHPortNonInteractiveDoesNotPrompt(t *testing.T) {
-	svc := &fakeNodeService{
-		getNodeFn: func(_ *nodev1.GetNodeRequest) (*nodev1.GetNodeResponse, error) {
-			return &nodev1.GetNodeResponse{ExternalNode: &nodev1.ExternalNode{Ports: []*nodev1.Port{
-				{PortId: "port_ssh", PortNumber: 11640, ServerPort: 22},
-			}}}, nil
-		},
-	}
-	deps := startFakeServer(t, svc)
-	deps.prompter = mockSelector{
-		inputLineFunc: func(*terminal.Terminal, string) (string, error) {
-			t.Fatal("non-interactive mode must not prompt for input")
-			return "", nil
-		},
-	}
-	reg := &register.DeviceRegistration{ExternalNodeID: "unode_abc", OrgID: "org_1"}
-
-	err := ensureSSHPort(context.Background(), terminal.New(), deps, &mockEnableSSHStore{}, reg, enableSSHOpts{
-		linuxUsername: "ubuntu",
-		sshPort:       22,
-	})
-	if err != nil {
-		t.Fatalf("ensureSSHPort: %v", err)
-	}
-	if svc.openCalls != 0 {
-		t.Fatalf("OpenPort called %d times, want 0", svc.openCalls)
 	}
 }
 
@@ -781,5 +751,108 @@ func Test_enableSSH_LegacyNodeFallsBackToKeys(t *testing.T) {
 		if strings.Contains(string(data), "brev:v1:vm:unode_legacy") {
 			t.Errorf("legacy node must not write a cert-authority line:\n%s", string(data))
 		}
+	}
+}
+
+func TestEnableSSHChecksBeforeExposure(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name                                   string
+		legacy, existing, nonInteractive, safe bool
+		answer                                 string
+		proceed                                bool
+	}{
+		{name: "default cancel before CA install"},
+		{name: "decline new legacy port", legacy: true, answer: "no"},
+		{name: "decline existing legacy port", legacy: true, existing: true},
+		{name: "confirm new port", answer: "yes", proceed: true},
+		{name: "confirm new legacy port", legacy: true, answer: "Y", proceed: true},
+		{name: "warn without prompting", nonInteractive: true, proceed: true},
+		{name: "safe server skips confirmation", safe: true, proceed: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			node := &nodev1.ExternalNode{}
+			if tt.existing {
+				node.Ports = []*nodev1.Port{{PortId: "existing", PortNumber: 41000, ServerPort: 2222}}
+			}
+			svc := &fakeNodeService{getNodeFn: func(*nodev1.GetNodeRequest) (*nodev1.GetNodeResponse, error) {
+				return &nodev1.GetNodeResponse{ExternalNode: node}, nil
+			}}
+			deps := startFakeServer(t, svc)
+			u := &user.User{Username: current.Username, HomeDir: t.TempDir()}
+			deps.currentUser = func() (*user.User, error) { return u, nil }
+			reg := &register.DeviceRegistration{ExternalNodeID: "unode_abc"}
+			if !tt.legacy {
+				reg.CertificateAuthority = "ssh-ed25519 AAAAC3Nz dummyCA"
+			}
+
+			checked, confirmed := false, false
+			deps.securityWarnings = func(_ context.Context, username string, port int32) []string {
+				require.False(t, checked)
+				require.Equal(t, u.Username, username)
+				require.Equal(t, int32(2222), port)
+				require.Zero(t, svc.openCalls)
+				require.Zero(t, svc.grantCalls)
+				require.NoFileExists(t, filepath.Join(u.HomeDir, ".ssh", "authorized_keys"))
+				checked = true
+				if tt.safe {
+					return nil
+				}
+				return []string{"PasswordAuthentication enabled"}
+			}
+			deps.prompter = mockSelector{inputLineFunc: func(_ *terminal.Terminal, label string) (string, error) {
+				require.False(t, tt.nonInteractive, "unexpected prompt %q", label)
+				switch {
+				case strings.HasPrefix(label, "Linux username"):
+					return "", nil
+				case strings.HasPrefix(label, "SSH port"):
+					return "2222", nil
+				case strings.HasPrefix(label, "Continue"):
+					confirmed = true
+					return tt.answer, nil
+				default:
+					t.Fatalf("unexpected prompt %q", label)
+					return "", nil
+				}
+			}}
+
+			term, stderr := terminalWithCapturedErrors(t)
+			opts := enableSSHOpts{interactive: !tt.nonInteractive, sshPort: 2222}
+			require.NoError(t, enableSSH(t.Context(), term, deps, &mockEnableSSHStore{}, reg, opts))
+			require.True(t, checked)
+			require.Equal(t, !tt.nonInteractive && !tt.safe, confirmed)
+			require.Equal(t, !tt.safe, strings.Contains(stderr(), "PasswordAuthentication enabled"))
+			require.Equal(t, tt.proceed && !tt.existing, svc.openCalls > 0, "OpenPort")
+			require.Equal(t, tt.proceed && tt.legacy, svc.grantCalls > 0, "GrantNodeSSHAccess")
+			authKeys := filepath.Join(u.HomeDir, ".ssh", "authorized_keys")
+			if tt.proceed && !tt.legacy {
+				require.FileExists(t, authKeys)
+			} else {
+				require.NoFileExists(t, authKeys)
+			}
+		})
+	}
+}
+
+func terminalWithCapturedErrors(t *testing.T) (*terminal.Terminal, func() string) {
+	t.Helper()
+	f, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	original := os.Stderr
+	os.Stderr = f
+	term := terminal.New()
+	os.Stderr = original
+	return term, func() string {
+		out, err := os.ReadFile(f.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
 	}
 }
